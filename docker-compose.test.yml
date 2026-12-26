@@ -1,0 +1,24 @@
+name: examguard-ai-test
+
+volumes:
+  maven_m2_cache:
+
+services:
+  api-test:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+      target: test
+    volumes:
+      - maven_m2_cache:/root/.m2
+    command: ["mvn", "-B", "test"]
+
+  ai-test:
+    build:
+      context: ./apps/ai-service
+      dockerfile: Dockerfile
+    environment:
+      AI_LOAD_MODELS_ON_STARTUP: "false"
+      AI_INTERNAL_SECRET: "test-internal-secret"
+    command: ["python", "-m", "pytest", "-v"]
+

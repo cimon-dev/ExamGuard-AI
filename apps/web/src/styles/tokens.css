@@ -1,0 +1,20 @@
+:root {
+  --bg-page: #FFFFFF;
+  --bg-subtle: #F7F8FA;
+  --bg-hover: #F0F2F5;
+  --text-primary: #17191C;
+  --text-secondary: #68707A;
+  --border-default: #DDE1E6;
+  --border-strong: #B8C0CC;
+  --accent-primary: #2457A6;
+  --accent-primary-hover: #1C4585;
+  --status-success: #237A4B;
+  --status-warning: #A96812;
+  --status-danger: #B42318;
+  --status-info: #2563A6;
+  --radius: 0px;
+  --shadow: none;
+  --sidebar-width: 240px;
+  --header-height: 52px;
+}
+

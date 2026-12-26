@@ -1,0 +1,11 @@
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+pillow==10.2.0
+onnxruntime==1.19.2
+insightface==0.7.3
+torch==2.2.2+cpu
+torchvision==0.17.2+cpu
+facenet-pytorch==2.6.0
+scikit-learn==1.6.1
+matplotlib==3.10.0
+mediapipe==0.10.18

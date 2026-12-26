@@ -1,0 +1,9 @@
+{
+  "samplesPerAttackType": 40,
+  "printedPhotoAttackBlockedRate": 1.0,
+  "screenTranslation2DPhotoBlockedRate": 1.0,
+  "apcerPrintedPhoto": 0.0,
+  "apcerScreen2DPhoto": 0.0,
+  "livenessCheckLatencyMeanMs": 8.93,
+  "limitationNote": "Active blink/yaw challenge blocks static print/screen photos reliably, but sophisticated video replay or deepfake remains out-of-scope per Master Spec v2 \u00a79."
+}
