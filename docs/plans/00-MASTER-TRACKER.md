@@ -14,8 +14,8 @@
 | Pha | Tên Pha / Vertical Slice | Đối chiếu Master Spec v2 & Rules | Flyway | Plan Chi Tiết | Done | Re-Verified | Commit |
 |---|---|---|---|---|---|---|---|
 | **Phase 0** | Nền móng Quy tắc, Thiết kế Lõi & Hệ thống Plan | §1–§4, §7, §10–§14, §20, `NR-01..06` | — | [01-phase0-foundation-and-specs.md](./01-phase0-foundation-and-specs.md) | `[x]` | `[x]` | `5b78bd6` |
-| **Phase 1** | Khung Monorepo, Docker/VPS & AI PoC Benchmark | §1, §8, §12, §19, Đề cương Mục 2–4, `NR-02` | — | [02-phase1-monorepo-docker-and-ai-poc.md](./02-phase1-monorepo-docker-and-ai-poc.md) | `[x]` | `[x]` | `phase1-monorepo-ai-poc` |
-| **Phase 2** | UI Foundation Tối giản & Error Mapper Người dùng | §13, §14, `NR-03`, `NR-04`, `NR-05` | — | [03-phase2-ui-foundation-and-copy-system.md](./03-phase2-ui-foundation-and-copy-system.md) | `[ ]` | `[ ]` | — |
+| **Phase 1** | Khung Monorepo, Docker/VPS & AI PoC Benchmark | §1, §8, §12, §19, Đề cương Mục 2–4, `NR-02` | — | [02-phase1-monorepo-docker-and-ai-poc.md](./02-phase1-monorepo-docker-and-ai-poc.md) | `[x]` | `[x]` | `37fe5b3` |
+| **Phase 2** | UI Foundation Tối giản & Error Mapper Người dùng | §13, §14, `NR-03`, `NR-04`, `NR-05` | — | [03-phase2-ui-foundation-and-copy-system.md](./03-phase2-ui-foundation-and-copy-system.md) | `[x]` | `[x]` | `phase2-ui-foundation` |
 | **Phase 3** | Slice 1: Identity, RBAC, Organization & Audit Nền | §4, §5.A, §5.B, §5.O (base), §10, §16 | `V1` (19 bảng) | [04-phase3-identity-rbac-and-org.md](./04-phase3-identity-rbac-and-org.md) | `[ ]` | `[ ]` | — |
 | **Phase 4** | Slice 2: Question Bank & Exam Builder Versioning | §5.C, §5.D, §3 (#9), §10 | `V2` (13 bảng) | [05-phase4-questions-and-exam-versioning.md](./05-phase4-questions-and-exam-versioning.md) | `[ ]` | `[ ]` | — |
 | **Phase 5** | Slice 3: Exam Sessions, Workspace, Autosave & Scoring | §5.E, §5.F, §5.G, §6, §7, §10 | `V3` (13 bảng) | [06-phase5-sessions-workspace-and-scoring.md](./06-phase5-sessions-workspace-and-scoring.md) | `[ ]` | `[ ]` | — |
