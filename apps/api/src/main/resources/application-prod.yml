@@ -1,11 +1,10 @@
+# Production profile overrides (VPS deployment) — fail-closed defaults
 springdoc:
   api-docs:
     enabled: false
   swagger-ui:
     enabled: false
 
-management:
-  endpoint:
-    health:
-      show-details: never
-
+app:
+  bootstrap-admin:
+    enabled: ${BOOTSTRAP_ADMIN_ENABLED:false}

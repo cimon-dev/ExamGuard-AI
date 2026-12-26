@@ -82,6 +82,28 @@ describe('error-messages (NR-05 anti-dev-error guarantee)', () => {
     );
     expect(validationErr.code).toBe('VALIDATION_FAILED');
     expect(validationErr.fieldErrors.minutes).toBe('Giá trị nằm ngoài phạm vi cho phép.');
+
+    const nginx429 = extractUserError(
+      new AxiosError('Too Many Requests', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: new AxiosHeaders(),
+        config: { headers: new AxiosHeaders() },
+        data: '<html>429 Too Many Requests</html>',
+      }),
+    );
+    expect(nginx429.code).toBe('RATE_LIMITED');
+
+    const nginx413 = extractUserError(
+      new AxiosError('Payload Too Large', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 413,
+        statusText: 'Payload Too Large',
+        headers: new AxiosHeaders(),
+        config: { headers: new AxiosHeaders() },
+        data: '<html>413 Request Entity Too Large</html>',
+      }),
+    );
+    expect(nginx413.code).toBe('FILE_TOO_LARGE');
   });
 });
 

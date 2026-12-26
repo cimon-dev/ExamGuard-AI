@@ -738,6 +738,12 @@ public class ExamService {
                 }
                 QuestionEntity q = questionRepository.findById(item.questionId())
                         .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Question not found: " + item.questionId()));
+                if (!q.getSubjectId().equals(subjectId)) {
+                    throw new AppException(ErrorCode.VALIDATION_FAILED, "Question does not belong to exam subject");
+                }
+                if ("ARCHIVED".equals(q.getStatus())) {
+                    throw new AppException(ErrorCode.VALIDATION_FAILED, "Archived question cannot be added to an exam");
+                }
                 QuestionVersionEntity qv = questionVersionRepository.findByQuestionIdAndVersionNo(q.getId(), q.getCurrentVersionNo())
                         .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Question version not found"));
                 BigDecimal pts = item.points() != null ? item.points() : qv.getPoints();
@@ -854,7 +860,7 @@ public class ExamService {
     private ExamSummaryResponse toSummaryResponse(ExamEntity exam) {
         ExamVersionEntity currentVer = examVersionRepository.findByExamIdAndVersionNo(exam.getId(), exam.getCurrentVersionNo()).orElse(null);
         int qCount = currentVer != null
-                ? evqRepository.findByExamVersionIdAndVariantCodeOrderByDisplayOrderAsc(currentVer.getId(), "M01").size()
+                ? (int) evqRepository.countByExamVersionIdAndVariantCode(currentVer.getId(), "M01")
                 : 0;
         return new ExamSummaryResponse(
                 exam.getId(),

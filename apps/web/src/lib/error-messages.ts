@@ -139,6 +139,9 @@ export function extractUserError(error: unknown): AppUserError {
       else if (status === 403) resolvedCode = 'ACCESS_DENIED';
       else if (status === 404) resolvedCode = 'RESOURCE_NOT_FOUND';
       else if (status === 409) resolvedCode = 'CONFLICT_CONCURRENT_UPDATE';
+      else if (status === 413) resolvedCode = 'FILE_TOO_LARGE';
+      else if (status === 423) resolvedCode = 'AUTH_ACCOUNT_LOCKED';
+      else if (status === 429) resolvedCode = 'RATE_LIMITED';
       else if (status === 400) resolvedCode = 'VALIDATION_FAILED';
       else if (status === 503) resolvedCode = 'AI_SERVICE_UNAVAILABLE';
       else resolvedCode = 'INTERNAL_ERROR';

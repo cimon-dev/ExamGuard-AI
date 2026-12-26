@@ -173,6 +173,7 @@ public class QuestionService {
         if (!subjectRepository.existsById(req.subjectId())) {
             throw new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Subject not found");
         }
+        validateCategoryForSubject(req.categoryId(), req.subjectId());
         String type = normalizeAndValidateType(req.questionType());
         String diff = normalizeAndValidateDifficulty(req.difficulty());
         validateOptionsForType(type, req.options());
@@ -217,12 +218,14 @@ public class QuestionService {
         QuestionEntity q = questionRepository.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Question not found"));
         enforceEditScope(q, actor);
+        validateCategoryForSubject(req.categoryId(), q.getSubjectId());
 
         String type = normalizeAndValidateType(req.questionType());
         String diff = normalizeAndValidateDifficulty(req.difficulty());
         validateOptionsForType(type, req.options());
 
         QuestionResponse before = buildResponse(q);
+        QuestionVersionEntity prevVer = versionRepository.findByQuestionIdAndVersionNo(q.getId(), q.getCurrentVersionNo()).orElse(null);
         Instant now = Instant.now();
         int nextVersionNo = q.getCurrentVersionNo() + 1;
 
@@ -278,7 +281,30 @@ public class QuestionService {
             order++;
         }
 
-        // Carry over previous version attachments metadata link to new version? Keep attachments scoped per version cleanly.
+        // Preserve existing attachments on the new immutable version by copying MinIO objects to new keys
+        if (prevVer != null) {
+            for (QuestionAttachmentEntity oldAtt : attachmentRepository.findByQuestionVersionIdOrderByCreatedAtAsc(prevVer.getId())) {
+                byte[] attBytes = storageService.getObjectBytes(storageService.getAttachmentsBucket(), oldAtt.getObjectKey());
+                String ext = switch (oldAtt.getMimeType().toLowerCase(Locale.ROOT)) {
+                    case "image/png" -> "png";
+                    case "image/webp" -> "webp";
+                    default -> "jpg";
+                };
+                UUID newAttId = UUID.randomUUID();
+                String newKey = "questions/" + nextVer.getId() + "/" + newAttId + "." + ext;
+                storageService.putPrivateObject(storageService.getAttachmentsBucket(), newKey, attBytes, oldAtt.getMimeType());
+
+                QuestionAttachmentEntity copyAtt = new QuestionAttachmentEntity();
+                copyAtt.setId(newAttId);
+                copyAtt.setQuestionVersionId(nextVer.getId());
+                copyAtt.setObjectKey(newKey);
+                copyAtt.setFileName(oldAtt.getFileName());
+                copyAtt.setMimeType(oldAtt.getMimeType());
+                copyAtt.setSizeBytes(oldAtt.getSizeBytes());
+                copyAtt.setCreatedAt(now);
+                attachmentRepository.save(copyAtt);
+            }
+        }
         tagRepository.deleteByQuestionId(q.getId());
         tagRepository.flush();
         saveTags(q.getId(), req.tags());
@@ -665,6 +691,15 @@ public class QuestionService {
                 .toList();
     }
 
+    private void validateCategoryForSubject(UUID categoryId, UUID subjectId) {
+        if (categoryId == null) return;
+        QuestionCategoryEntity cat = categoryRepository.findById(categoryId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Question category not found"));
+        if (!cat.getSubjectId().equals(subjectId)) {
+            throw new AppException(ErrorCode.VALIDATION_FAILED, "Category does not belong to the selected subject");
+        }
+    }
+
     private void enforceEditScope(QuestionEntity q, ExamGuardPrincipal actor) {
         if (!actor.hasRole("ADMIN") && !q.getOwnerId().equals(actor.userId())) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Only question owner or ADMIN can modify this question");
@@ -724,10 +759,10 @@ public class QuestionService {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.startsWith("\uFEFF")) line = line.substring(1);
-                        String[] parts = line.split(",", -1);
+                        List<String> parts = parseCsvLine(line);
                         String[] vals = new String[11];
                         for (int c = 0; c < 11; c++) {
-                            vals[c] = c < parts.length ? parts[c].trim().replaceAll("^\"|\"$", "") : "";
+                            vals[c] = c < parts.size() ? parts.get(c).trim() : "";
                         }
                         rows.add(vals);
                     }
@@ -740,6 +775,38 @@ public class QuestionService {
         } catch (Exception ex) {
             throw new AppException(ErrorCode.INVALID_IMPORT_FILE, "Failed to read question import file", ex);
         }
+    }
+
+    private static List<String> parseCsvLine(String line) {
+        List<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (inQuotes) {
+                if (ch == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                        current.append('"');
+                        i++;
+                    } else {
+                        inQuotes = false;
+                    }
+                } else {
+                    current.append(ch);
+                }
+            } else {
+                if (ch == '"') {
+                    inQuotes = true;
+                } else if (ch == ',') {
+                    result.add(current.toString());
+                    current.setLength(0);
+                } else {
+                    current.append(ch);
+                }
+            }
+        }
+        result.add(current.toString());
+        return result;
     }
 
     private static String col(String[] cols, int idx) {

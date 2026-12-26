@@ -31,11 +31,16 @@ export function createIdempotencyKey(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-let refreshPromise: Promise<string | null> | null = null;
+type RefreshOutcome =
+  | { status: 'ok'; token: string }
+  | { status: 'auth_failed' }
+  | { status: 'transient_error' };
 
-async function refreshAccessToken(baseURL: string): Promise<string | null> {
+let refreshPromise: Promise<RefreshOutcome> | null = null;
+
+async function refreshAccessToken(baseURL: string): Promise<RefreshOutcome> {
   const refreshToken = authTokenStore.getRefreshToken();
-  if (!refreshToken) return null;
+  if (!refreshToken) return { status: 'auth_failed' };
 
   try {
     const res = await axios.post<{ accessToken: string; refreshToken?: string }>(
@@ -44,11 +49,19 @@ async function refreshAccessToken(baseURL: string): Promise<string | null> {
       { timeout: 10000 },
     );
     const nextAccess = res.data?.accessToken;
-    if (!nextAccess) return null;
+    if (!nextAccess) return { status: 'auth_failed' };
     authTokenStore.setTokens(nextAccess, res.data.refreshToken ?? refreshToken);
-    return nextAccess;
-  } catch {
-    return null;
+    return { status: 'ok', token: nextAccess };
+  } catch (err) {
+    // Only invalidate session when server explicitly rejects refresh token (401/403/423).
+    // Transient network drops or 5xx MUST NOT log a student out mid-exam!
+    if (axios.isAxiosError(err) && err.response) {
+      const code = err.response.status;
+      if (code === 401 || code === 403 || code === 423) {
+        return { status: 'auth_failed' };
+      }
+    }
+    return { status: 'transient_error' };
   }
 }
 
@@ -89,13 +102,15 @@ export function createHttpClient(baseURL = '/api/v1'): AxiosInstance {
             });
           }
 
-          const newToken = await refreshPromise;
-          if (newToken) {
-            originalConfig.headers.Authorization = `Bearer ${newToken}`;
+          const outcome = await refreshPromise;
+          if (outcome.status === 'ok') {
+            originalConfig.headers.Authorization = `Bearer ${outcome.token}`;
             return client(originalConfig);
           }
 
-          notifySessionExpired();
+          if (outcome.status === 'auth_failed') {
+            notifySessionExpired();
+          }
         }
       }
 

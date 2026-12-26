@@ -223,6 +223,28 @@ class Phase4QuestionExamIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_FILE_TYPE"));
 
+        // 6b. Editing question text to v3 MUST preserve attached PNG image on v3!
+        mockMvc.perform(put("/api/v1/questions/" + qId)
+                        .header("Authorization", "Bearer " + teacherAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "categoryId", categoryId,
+                                "questionType", "SINGLE_CHOICE",
+                                "difficulty", "HARD",
+                                "points", 2.5,
+                                "contentText", "Chuẩn AES-256-GCM (v3) dùng khóa bao nhiêu bit?",
+                                "explanationText", "256-bit key + 96-bit IV.",
+                                "options", List.of(
+                                        Map.of("labelText", "128 bit", "correct", false),
+                                        Map.of("labelText", "256 bit", "correct", true),
+                                        Map.of("labelText", "512 bit", "correct", false)
+                                ),
+                                "tags", List.of("crypto", "gcm")
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.currentVersionNo").value(3))
+                .andExpect(jsonPath("$.attachments.length()").value(1));
+
         // 7. Clone & Archive (soft archive with mandatory reason)
         mockMvc.perform(post("/api/v1/questions/" + qId + "/clone")
                         .header("Authorization", "Bearer " + teacherAToken))
@@ -248,7 +270,11 @@ class Phase4QuestionExamIntegrationTest {
         csv.append("content,question_type,difficulty,points,opt_a,opt_b,opt_c,opt_d,correct_indexes,explanation,tags\n");
         for (int i = 1; i <= 495; i++) {
             String diff = (i % 3 == 0) ? "HARD" : (i % 2 == 0 ? "MEDIUM" : "EASY");
-            csv.append("Câu hỏi tự động số ").append(i)
+            // Row 1 explicitly exercises RFC-4180 quoted commas inside Vietnamese question content!
+            String content = (i == 1)
+                    ? "\"Câu hỏi tự động số 1, có dấu phẩy trong nội dung, vẫn đọc chuẩn?\""
+                    : ("Câu hỏi tự động số " + i);
+            csv.append(content)
                     .append(",SINGLE_CHOICE,").append(diff).append(",1.0")
                     .append(",Đáp án A,Đáp án B,Đáp án C,Đáp án D,2,Giải thích ").append(i)
                     .append(",bulk;test\n");
