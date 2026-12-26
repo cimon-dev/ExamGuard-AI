@@ -9,6 +9,12 @@ spring:
       - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
 
 app:
+  jwt:
+    secret: test-jwt-secret-must-be-at-least-32-bytes-long-for-hmac
+    access-ttl-seconds: 900
+    refresh-ttl-seconds: 604800
+  bootstrap-admin:
+    enabled: false
   ai:
     base-url: http://localhost:18000
     internal-secret: test-secret

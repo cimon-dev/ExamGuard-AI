@@ -2,7 +2,7 @@ package com.examguard.modules.health;
 
 import com.examguard.common.error.GlobalExceptionHandler;
 import com.examguard.common.web.TraceIdFilter;
-import com.examguard.security.SecurityConfig;
+import com.examguard.security.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -16,7 +16,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(HealthController.class)
-@Import({SecurityConfig.class, GlobalExceptionHandler.class, TraceIdFilter.class})
+@Import({
+        SecurityConfig.class,
+        GlobalExceptionHandler.class,
+        TraceIdFilter.class,
+        JwtAuthenticationFilter.class,
+        RestAuthenticationEntryPoint.class,
+        RestAccessDeniedHandler.class
+})
 @ActiveProfiles("test")
 class HealthControllerTest {
 
@@ -25,6 +32,12 @@ class HealthControllerTest {
 
     @MockitoBean
     private AiServiceClient aiServiceClient;
+
+    @MockitoBean
+    private JwtTokenProvider jwtTokenProvider;
+
+    @MockitoBean
+    private RedisSecurityStore redisSecurityStore;
 
     @Test
     void healthEndpointReturnsUpAndTraceIdHeader() throws Exception {
@@ -48,9 +61,9 @@ class HealthControllerTest {
     }
 
     @Test
-    void protectedEndpointRequiresAuthentication() throws Exception {
-        mockMvc.perform(get("/api/v1/admin/users"))
-                .andExpect(status().isForbidden());
+    void protectedEndpointReturns401JsonWithoutToken() throws Exception {
+        mockMvc.perform(get("/api/v1/users"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_SESSION_EXPIRED"));
     }
 }
-

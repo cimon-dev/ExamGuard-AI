@@ -1,0 +1,59 @@
+import type { ReactNode } from 'react';
+import { Building2, FileText, LogOut, ShieldCheck, UserCircle, Users } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { AppShell, type NavItem } from '@/app/layouts/AppShell';
+import { Button } from '@/components/ui';
+import { useAuthStore } from '@/features/auth/auth.store';
+
+interface RoleShellProps {
+  pageTitle: string;
+  pageActions?: ReactNode;
+  children: ReactNode;
+}
+
+export function RoleShell({ pageTitle, pageActions, children }: RoleShellProps) {
+  const { user, logout } = useAuthStore();
+  const navigate = useNavigate();
+
+  const navItems: NavItem[] = [];
+  if (user?.permissions.includes('USER_READ')) {
+    navItems.push({ to: '/admin/users', label: 'Tài khoản', icon: <Users className="h-4 w-4" aria-hidden="true" /> });
+  }
+  if (user?.permissions.includes('ROLE_READ')) {
+    navItems.push({ to: '/admin/roles', label: 'Phân quyền', icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" /> });
+  }
+  if (user?.permissions.includes('ORG_READ')) {
+    navItems.push({ to: '/admin/organization', label: 'Khoa / Môn / Lớp', icon: <Building2 className="h-4 w-4" aria-hidden="true" /> });
+  }
+  if (user?.permissions.includes('AUDIT_READ')) {
+    navItems.push({ to: '/admin/audit-logs', label: 'Nhật ký hệ thống', icon: <FileText className="h-4 w-4" aria-hidden="true" /> });
+  }
+  navItems.push({ to: '/account', label: 'Tài khoản cá nhân', icon: <UserCircle className="h-4 w-4" aria-hidden="true" /> });
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  return (
+    <AppShell
+      navItems={navItems}
+      pageTitle={pageTitle}
+      pageActions={pageActions}
+      headerRight={
+        user ? (
+          <div className="flex items-center gap-3 pl-3 border-l border-line">
+            <span className="text-[13px] text-ink font-medium">{user.fullName}</span>
+            <Button variant="ghost" size="sm" onClick={() => void handleLogout()}>
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              <span>Đăng xuất</span>
+            </Button>
+          </div>
+        ) : null
+      }
+    >
+      {children}
+    </AppShell>
+  );
+}
+
