@@ -90,7 +90,7 @@ test.describe('Phase 3 E2E — Identity, RBAC, Organization & Audit (Live Docker
     await page.getByLabel('Tài khoản hoặc email').fill(studentUser);
     await page.getByLabel('Mật khẩu').fill('Student@123');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
-    await expect(page).toHaveURL(/\/account/);
+    await expect(page).toHaveURL(/\/student\/sessions|\/account/);
 
     await page.goto(`${BASE_URL}/admin/users`, { waitUntil: 'networkidle' });
     await expect(page.getByText('Bạn không có quyền truy cập mục này.')).toBeVisible();

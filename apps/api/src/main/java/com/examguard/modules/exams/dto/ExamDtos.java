@@ -136,6 +136,7 @@ public final class ExamDtos {
             String description,
             int currentVersionNo,
             String currentVersionStatus,
+            UUID publishedVersionId,
             String status,
             int durationMinutes,
             BigDecimal totalPoints,

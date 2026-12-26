@@ -41,6 +41,10 @@ export function LoginPage() {
       setSession(res);
       if (res.user.permissions.includes('USER_READ')) {
         navigate('/admin/users', { replace: true });
+      } else if (res.user.permissions.includes('QUESTION_READ')) {
+        navigate('/teacher/questions', { replace: true });
+      } else if (res.user.roles.includes('STUDENT')) {
+        navigate('/student/sessions', { replace: true });
       } else {
         navigate('/account', { replace: true });
       }

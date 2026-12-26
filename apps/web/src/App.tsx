@@ -15,6 +15,11 @@ import { ExamsPage } from '@/features/exams/ExamsPage';
 import { OrganizationPage } from '@/features/organization/OrganizationPage';
 import { QuestionsPage } from '@/features/questions/QuestionsPage';
 import { RolesPage } from '@/features/roles/RolesPage';
+import { SessionResultsPage } from '@/features/sessions/SessionResultsPage';
+import { SessionsPage } from '@/features/sessions/SessionsPage';
+import { AttemptReceiptPage } from '@/features/student/AttemptReceiptPage';
+import { AttemptWorkspacePage } from '@/features/student/AttemptWorkspacePage';
+import { StudentSessionsPage } from '@/features/student/StudentSessionsPage';
 import { UsersPage } from '@/features/users/UsersPage';
 
 const queryClient = new QueryClient({
@@ -32,6 +37,7 @@ function RootRedirect() {
   if (!user) return <Navigate to="/login" replace />;
   if (user.permissions.includes('USER_READ')) return <Navigate to="/admin/users" replace />;
   if (user.permissions.includes('QUESTION_READ')) return <Navigate to="/teacher/questions" replace />;
+  if (user.roles.includes('STUDENT')) return <Navigate to="/student/sessions" replace />;
   return <Navigate to="/account" replace />;
 }
 
@@ -109,6 +115,46 @@ function AppRoutes() {
         element={
           <ProtectedRoute requiredPermission="EXAM_CREATE">
             <ExamDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/sessions"
+        element={
+          <ProtectedRoute requiredPermission="SESSION_CREATE">
+            <SessionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/results/:sessionId"
+        element={
+          <ProtectedRoute requiredPermission="RESULT_READ">
+            <SessionResultsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/student/sessions"
+        element={
+          <ProtectedRoute>
+            <StudentSessionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/student/attempts/:attemptId"
+        element={
+          <ProtectedRoute>
+            <AttemptWorkspacePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/student/attempts/:attemptId/receipt"
+        element={
+          <ProtectedRoute>
+            <AttemptReceiptPage />
           </ProtectedRoute>
         }
       />

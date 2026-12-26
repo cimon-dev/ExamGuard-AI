@@ -858,7 +858,16 @@ public class ExamService {
     }
 
     private ExamSummaryResponse toSummaryResponse(ExamEntity exam) {
-        ExamVersionEntity currentVer = examVersionRepository.findByExamIdAndVersionNo(exam.getId(), exam.getCurrentVersionNo()).orElse(null);
+        List<ExamVersionEntity> versions = examVersionRepository.findByExamIdOrderByVersionNoDesc(exam.getId());
+        ExamVersionEntity currentVer = versions.stream()
+                .filter(v -> v.getVersionNo() == exam.getCurrentVersionNo())
+                .findFirst()
+                .orElse(null);
+        UUID publishedVersionId = versions.stream()
+                .filter(v -> "PUBLISHED".equals(v.getStatus()))
+                .map(ExamVersionEntity::getId)
+                .findFirst()
+                .orElse(null);
         int qCount = currentVer != null
                 ? (int) evqRepository.countByExamVersionIdAndVariantCode(currentVer.getId(), "M01")
                 : 0;
@@ -870,6 +879,7 @@ public class ExamService {
                 exam.getDescription(),
                 exam.getCurrentVersionNo(),
                 currentVer != null ? currentVer.getStatus() : exam.getStatus(),
+                publishedVersionId,
                 exam.getStatus(),
                 currentVer != null ? currentVer.getDurationMinutes() : 60,
                 currentVer != null ? currentVer.getTotalPoints() : BigDecimal.ZERO,

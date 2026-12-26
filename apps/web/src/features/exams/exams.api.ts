@@ -45,6 +45,7 @@ export interface ExamSummaryItem {
   description: string | null;
   currentVersionNo: number;
   currentVersionStatus: 'DRAFT' | 'PUBLISHED' | 'SUPERSEDED';
+  publishedVersionId: string | null;
   status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
   durationMinutes: number;
   totalPoints: number;
