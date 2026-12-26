@@ -102,3 +102,4 @@ Mọi tính năng triển khai theo **Vertical Slice**:
 2. Kiểm tra chéo 100% yêu cầu trong file plan pha tương ứng (`docs/plans/`) khớp với `ExamGuard_AI_Master_Specification_v2.md`.
 3. Kiểm tra bảo mật cơ bản: RBAC/Scope check, không lộ đáp án, không log biometric/secrets, audit log ghi đúng before/after.
 4. Kiểm tra giao diện thực tế trên trình duyệt thật (Chrome/Edge): đạt đủ tiêu chuẩn `NR-03`, `NR-04`, `NR-05` (0px radius, ít màu, ít khối, không mô tả thừa, không báo lỗi kiểu dev).
+

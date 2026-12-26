@@ -117,3 +117,4 @@ sequenceDiagram
 3. **Explainable Risk Score (0–100):**
    - Tính bằng tổng trọng số có chặn trần theo từng loại tín hiệu đã lọc nhiễu (ví dụ: tab switch kéo dài, fullscreen exit lặp lại, no-face kéo dài, multi-face, identity mismatch lặp).
    - Mọi bản ghi risk score đều lưu mảng `breakdown: [{ signal, count, weight, contribution }]` để hiển thị minh bạch cho giám thị xem xét và đánh dấu `False Positive` (khi đánh dấu `False Positive`, hệ thống tự trừ điểm đóng góp đó).
+

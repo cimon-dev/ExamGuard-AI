@@ -13,7 +13,7 @@
 
 | Pha | Tên Pha / Vertical Slice | Đối chiếu Master Spec v2 & Rules | Flyway | Plan Chi Tiết | Done | Re-Verified | Commit |
 |---|---|---|---|---|---|---|---|
-| **Phase 0** | Nền móng Quy tắc, Thiết kế Lõi & Hệ thống Plan | §1–§4, §7, §10–§14, §20, `NR-01..06` | — | [01-phase0-foundation-and-specs.md](./01-phase0-foundation-and-specs.md) | `[x]` | `[x]` | `phase0-foundation` |
+| **Phase 0** | Nền móng Quy tắc, Thiết kế Lõi & Hệ thống Plan | §1–§4, §7, §10–§14, §20, `NR-01..06` | — | [01-phase0-foundation-and-specs.md](./01-phase0-foundation-and-specs.md) | `[x]` | `[x]` | `5b78bd6` |
 | **Phase 1** | Khung Monorepo, Docker/VPS & AI PoC Benchmark | §1, §8, §12, §19, Đề cương Mục 2–4, `NR-02` | — | [02-phase1-monorepo-docker-and-ai-poc.md](./02-phase1-monorepo-docker-and-ai-poc.md) | `[ ]` | `[ ]` | — |
 | **Phase 2** | UI Foundation Tối giản & Error Mapper Người dùng | §13, §14, `NR-03`, `NR-04`, `NR-05` | — | [03-phase2-ui-foundation-and-copy-system.md](./03-phase2-ui-foundation-and-copy-system.md) | `[ ]` | `[ ]` | — |
 | **Phase 3** | Slice 1: Identity, RBAC, Organization & Audit Nền | §4, §5.A, §5.B, §5.O (base), §10, §16 | `V1` (19 bảng) | [04-phase3-identity-rbac-and-org.md](./04-phase3-identity-rbac-and-org.md) | `[ ]` | `[ ]` | — |

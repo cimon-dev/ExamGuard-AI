@@ -114,3 +114,4 @@
 63. `notifications` (`id`, `recipient_id FK->users`, `channel` [`IN_APP`,`EMAIL`], `notification_type`, `title`, `body`, `action_url`, `is_read BOOLEAN DEFAULT FALSE`, `read_at`, `sent_at`, `delivery_status`, `created_at`)
 64. `report_exports` (`id`, `report_type` [`EXAM_RESULTS`,`PROCTORING_SUMMARY`,`RECOVERY_REPORT`,`AUDIT_EXPORT`], `filters_json JSONB`, `format` [`CSV`,`XLSX`,`PDF`], `status` [`PENDING`,`READY`,`FAILED`], `object_key`, `requested_by FK`, `created_at`, `completed_at`)
 65. `background_job_logs` (`id`, `job_name`, `started_at`, `finished_at`, `status` [`RUNNING`,`SUCCESS`,`FAILED`], `processed_count`, `summary_json JSONB`, `error_code`)
+

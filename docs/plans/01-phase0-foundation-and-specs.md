@@ -31,5 +31,5 @@
 - **Trạng thái Done:** `[x]`
 - **Trạng thái Re-Verified:** `[x]`
 - **Ngày hoàn tất:** `2026-12-27`
-- **Commit Hash:** `phase0-foundation` (nhánh `main`)
+- **Commit Hash:** `5b78bd6` (nhánh `main`)
 - **Ghi chú:** Đã chốt ADR-01 (MinIO nội bộ + Backend signed URL 60s), ADR-02 (AES-256-GCM embedding trong PostgreSQL + so khớp cosine trên Backend), ADR-03 (RBAC 4 vai trò), ADR-04 (Mailpit dev / SMTP VPS).

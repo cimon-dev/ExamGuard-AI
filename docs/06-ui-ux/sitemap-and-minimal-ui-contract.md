@@ -120,3 +120,4 @@ Frontend bắt buộc dùng hàm `getUserErrorMessage(errorCode)` từ `apps/web
 | `EVIDENCE_LINK_EXPIRED` | Liên kết xem ảnh đã hết hạn. Vui lòng tải lại để xem. |
 | `CONFLICT_CONCURRENT_UPDATE` | Dữ liệu vừa được cập nhật bởi thao tác khác. Vui lòng tải lại trang. |
 | `INTERNAL_ERROR` *(fallback)* | Hệ thống đang bận. Vui lòng thử lại sau ít phút. |
+
