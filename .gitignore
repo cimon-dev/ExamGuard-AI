@@ -10,12 +10,12 @@
 secrets/
 
 # Biometric, Evidence & Experiment Raw Media (NEVER commit)
-data/
-storage/
-minio-data/
-uploads/
-evidence/
-biometric/
+/data/
+/storage/
+/minio-data/
+/uploads/
+/evidence/
+/biometric/
 *.jpg
 *.jpeg
 *.png

@@ -10,7 +10,10 @@ import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
 import { useAuthStore } from '@/features/auth/auth.store';
 import { UiPreviewPage } from '@/features/dev-preview/UiPreviewPage';
+import { ExamDetailPage } from '@/features/exams/ExamDetailPage';
+import { ExamsPage } from '@/features/exams/ExamsPage';
 import { OrganizationPage } from '@/features/organization/OrganizationPage';
+import { QuestionsPage } from '@/features/questions/QuestionsPage';
 import { RolesPage } from '@/features/roles/RolesPage';
 import { UsersPage } from '@/features/users/UsersPage';
 
@@ -28,6 +31,7 @@ function RootRedirect() {
   if (!bootstrapped) return null;
   if (!user) return <Navigate to="/login" replace />;
   if (user.permissions.includes('USER_READ')) return <Navigate to="/admin/users" replace />;
+  if (user.permissions.includes('QUESTION_READ')) return <Navigate to="/teacher/questions" replace />;
   return <Navigate to="/account" replace />;
 }
 
@@ -81,6 +85,30 @@ function AppRoutes() {
         element={
           <ProtectedRoute requiredPermission="AUDIT_READ">
             <AuditLogsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/questions"
+        element={
+          <ProtectedRoute requiredPermission="QUESTION_READ">
+            <QuestionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/exams"
+        element={
+          <ProtectedRoute requiredPermission="EXAM_CREATE">
+            <ExamsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/exams/:id"
+        element={
+          <ProtectedRoute requiredPermission="EXAM_CREATE">
+            <ExamDetailPage />
           </ProtectedRoute>
         }
       />

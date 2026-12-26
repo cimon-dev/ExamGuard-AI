@@ -11,6 +11,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Instant;
@@ -74,6 +75,15 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(ErrorCode.DUPLICATE_RESOURCE.getHttpStatus())
                 .body(new ApiErrorResponse(ErrorCode.DUPLICATE_RESOURCE.name(), traceId, Instant.now(), null));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        String traceId = currentTraceId();
+        log.warn("Upload size exceeded [traceId={}]: {}", traceId, ex.getMessage());
+        return ResponseEntity
+                .status(ErrorCode.FILE_TOO_LARGE.getHttpStatus())
+                .body(new ApiErrorResponse(ErrorCode.FILE_TOO_LARGE.name(), traceId, Instant.now(), null));
     }
 
     @ExceptionHandler(Exception.class)

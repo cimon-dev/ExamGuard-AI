@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Building2, FileText, LogOut, ShieldCheck, UserCircle, Users } from 'lucide-react';
+import { BookOpen, Building2, ClipboardList, FileText, LogOut, ShieldCheck, UserCircle, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell, type NavItem } from '@/app/layouts/AppShell';
 import { Button } from '@/components/ui';
@@ -24,6 +24,12 @@ export function RoleShell({ pageTitle, pageActions, children }: RoleShellProps) 
   }
   if (user?.permissions.includes('ORG_READ')) {
     navItems.push({ to: '/admin/organization', label: 'Khoa / Môn / Lớp', icon: <Building2 className="h-4 w-4" aria-hidden="true" /> });
+  }
+  if (user?.permissions.includes('QUESTION_READ')) {
+    navItems.push({ to: '/teacher/questions', label: 'Ngân hàng câu hỏi', icon: <BookOpen className="h-4 w-4" aria-hidden="true" /> });
+  }
+  if (user?.permissions.includes('EXAM_CREATE') || user?.permissions.includes('EXAM_PUBLISH')) {
+    navItems.push({ to: '/teacher/exams', label: 'Đề thi', icon: <ClipboardList className="h-4 w-4" aria-hidden="true" /> });
   }
   if (user?.permissions.includes('AUDIT_READ')) {
     navItems.push({ to: '/admin/audit-logs', label: 'Nhật ký hệ thống', icon: <FileText className="h-4 w-4" aria-hidden="true" /> });
