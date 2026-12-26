@@ -53,6 +53,12 @@ export function UsersPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<UserItem | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editCode, setEditCode] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
   const [statusTarget, setStatusTarget] = useState<UserItem | null>(null);
   const [roleTarget, setRoleTarget] = useState<UserItem | null>(null);
   const [selectedRoleCodes, setSelectedRoleCodes] = useState<string[]>([]);
@@ -101,6 +107,25 @@ export function UsersPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] });
     },
     onError: (err) => setCreateError(extractUserError(err).message),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: () => {
+      if (!editTarget) throw new Error('Missing target');
+      return usersApi.update(editTarget.id, {
+        email: editEmail.trim(),
+        fullName: editFullName.trim(),
+        studentOrStaffCode: editCode.trim() || undefined,
+        phone: editPhone.trim() || undefined,
+      });
+    },
+    onSuccess: () => {
+      notify('Đã cập nhật thông tin tài khoản.', 'success');
+      setEditTarget(null);
+      setEditError(null);
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+    },
+    onError: (err) => setEditError(extractUserError(err).message),
   });
 
   const statusMutation = useMutation({
@@ -163,7 +188,21 @@ export function UsersPage() {
         id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) => (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setEditTarget(row.original);
+                setEditFullName(row.original.fullName);
+                setEditEmail(row.original.email);
+                setEditCode(row.original.studentOrStaffCode ?? '');
+                setEditPhone(row.original.phone ?? '');
+                setEditError(null);
+              }}
+            >
+              Sửa
+            </Button>
             <Button
               variant="ghost"
               size="sm"
@@ -308,6 +347,38 @@ export function UsersPage() {
             <Button type="submit" variant="primary" loading={createMutation.isPending}>
               Tạo tài khoản
             </Button>
+          </div>
+        </form>
+      </Drawer>
+
+      <Drawer
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={editTarget ? `Sửa tài khoản — ${editTarget.username}` : ''}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateMutation.mutate();
+          }}
+          className="flex flex-col gap-3.5"
+        >
+          {editError && <InlineAlert tone="danger" message={editError} />}
+          <FormField label="Họ và tên" htmlFor="eu-fullname" required>
+            <Input id="eu-fullname" value={editFullName} onChange={(e) => setEditFullName(e.target.value)} required />
+          </FormField>
+          <FormField label="Email" htmlFor="eu-email" required>
+            <Input id="eu-email" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} required />
+          </FormField>
+          <FormField label="Mã sinh viên / Cán bộ" htmlFor="eu-code">
+            <Input id="eu-code" value={editCode} onChange={(e) => setEditCode(e.target.value)} />
+          </FormField>
+          <FormField label="Số điện thoại" htmlFor="eu-phone">
+            <Input id="eu-phone" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+          </FormField>
+          <div className="pt-3 border-t border-line flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setEditTarget(null)}>Hủy</Button>
+            <Button type="submit" variant="primary" loading={updateMutation.isPending}>Lưu thay đổi</Button>
           </div>
         </form>
       </Drawer>

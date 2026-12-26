@@ -66,5 +66,17 @@ export const orgApi = {
   async removeStudent(classId: string, studentId: string): Promise<void> {
     await http.delete(`/classes/${classId}/students/${studentId}`);
   },
+  async importStudentsCsv(classId: string, file: File): Promise<{ totalRows: number; enrolledCount: number; skippedCount: number; missingUsernames: string[] }> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await http.post(`/classes/${classId}/students/import`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  async exportStudentsCsv(classId: string): Promise<Blob> {
+    const res = await http.get(`/classes/${classId}/students/export`, { responseType: 'blob' });
+    return res.data as Blob;
+  },
 };
 

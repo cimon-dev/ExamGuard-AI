@@ -17,9 +17,14 @@ import com.examguard.modules.users.entity.UserProfileEntity;
 import com.examguard.modules.users.repository.UserRepository;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Subquery;
 import org.apache.poi.ss.usermodel.*;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -69,8 +74,33 @@ public class UserService {
         String cleanStatus = (status != null && !status.isBlank()) ? status.trim() : null;
         String cleanRole = (roleCode != null && !roleCode.isBlank()) ? roleCode.trim() : null;
 
+        Specification<UserEntity> spec = (root, cq, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (qLike != null) {
+                Join<Object, Object> profileJoin = root.join("profile", JoinType.LEFT);
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("username")), qLike),
+                        cb.like(cb.lower(root.get("email")), qLike),
+                        cb.like(cb.lower(profileJoin.get("fullName")), qLike),
+                        cb.like(cb.lower(cb.coalesce(profileJoin.get("studentOrStaffCode"), "")), qLike)
+                ));
+            }
+            if (cleanStatus != null) {
+                predicates.add(cb.equal(root.get("status"), cleanStatus));
+            }
+            if (cleanRole != null) {
+                Subquery<UUID> sub = cq.subquery(UUID.class);
+                var subRoot = sub.from(UserEntity.class);
+                var roleJoin = subRoot.join("roles");
+                sub.select(subRoot.get("id"))
+                        .where(cb.equal(subRoot.get("id"), root.get("id")), cb.equal(roleJoin.get("code"), cleanRole));
+                predicates.add(cb.exists(sub));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
         return PageResponse.from(
-                userRepository.search(qLike, cleanStatus, cleanRole, PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"))),
+                userRepository.findAll(spec, PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"))),
                 UserService::toResponse
         );
     }
@@ -92,6 +122,10 @@ public class UserService {
         }
         if (userRepository.existsByEmailIgnoreCase(email)) {
             throw new AppException(ErrorCode.DUPLICATE_RESOURCE, "Email already exists");
+        }
+        String staffCode = trimToNull(request.studentOrStaffCode());
+        if (staffCode != null && userRepository.existsByStudentOrStaffCodeIgnoreCase(staffCode)) {
+            throw new AppException(ErrorCode.DUPLICATE_RESOURCE, "Student/staff code already exists");
         }
         AuthService.validatePasswordPolicy(request.password());
 
@@ -133,6 +167,11 @@ public class UserService {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         if (!user.getEmail().equalsIgnoreCase(email) && userRepository.existsByEmailIgnoreCase(email)) {
             throw new AppException(ErrorCode.DUPLICATE_RESOURCE, "Email already exists");
+        }
+        String nextCode = trimToNull(request.studentOrStaffCode());
+        String prevCode = user.getProfile().getStudentOrStaffCode();
+        if (nextCode != null && !nextCode.equalsIgnoreCase(prevCode) && userRepository.existsByStudentOrStaffCodeIgnoreCase(nextCode)) {
+            throw new AppException(ErrorCode.DUPLICATE_RESOURCE, "Student/staff code already exists");
         }
 
         Instant now = Instant.now();
@@ -304,6 +343,10 @@ public class UserService {
             }
             if (userRepository.existsByEmailIgnoreCase(email)) {
                 errors.add(new UserImportRowError(rowNum, "email", "DUPLICATE"));
+                continue;
+            }
+            if (!code.isEmpty() && userRepository.existsByStudentOrStaffCodeIgnoreCase(code)) {
+                errors.add(new UserImportRowError(rowNum, "studentOrStaffCode", "DUPLICATE"));
                 continue;
             }
             Optional<RoleEntity> roleOpt = roleRepository.findByCode(roleCode);

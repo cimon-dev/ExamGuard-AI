@@ -409,7 +409,50 @@ export function OrganizationPage() {
             </section>
 
             <section className="flex flex-col gap-2.5">
-              <h3 className="text-[14px] font-semibold">Danh sách sinh viên ({classStudentsQuery.data?.length ?? 0})</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[14px] font-semibold">Danh sách sinh viên ({classStudentsQuery.data?.length ?? 0})</h3>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center h-[32px] px-3 border border-line bg-page hover:bg-subtle text-[13px] font-medium cursor-pointer">
+                    <span>Nhập CSV</span>
+                    <input
+                      type="file"
+                      accept=".csv"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        void orgApi
+                          .importStudentsCsv(rosterClass.id, f)
+                          .then((res) => {
+                            notify(`Đã thêm ${res.enrolledCount}/${res.totalRows} sinh viên.`, 'info');
+                            void queryClient.invalidateQueries({ queryKey: ['class-students', rosterClass.id] });
+                          })
+                          .catch((err) => notify(extractUserError(err).message, 'danger'));
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      void orgApi
+                        .exportStudentsCsv(rosterClass.id)
+                        .then((blob) => {
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `lop-${rosterClass.code}-sinhvien.csv`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        })
+                        .catch((err) => notify(extractUserError(err).message, 'danger'));
+                    }}
+                  >
+                    Xuất CSV
+                  </Button>
+                </div>
+              </div>
               <div className="flex items-center gap-2">
                 <Select
                   value={pickStudentId}

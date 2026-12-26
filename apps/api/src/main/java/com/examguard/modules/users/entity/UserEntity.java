@@ -2,6 +2,7 @@ package com.examguard.modules.users.entity;
 
 import com.examguard.modules.roles.entity.RoleEntity;
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -50,6 +51,7 @@ public class UserEntity {
     private UserProfileEntity profile;
 
     @ManyToMany(fetch = FetchType.LAZY)
+    @BatchSize(size = 50)
     @JoinTable(
             name = "user_roles",
             joinColumns = @JoinColumn(name = "user_id"),

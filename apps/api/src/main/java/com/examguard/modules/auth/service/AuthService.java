@@ -216,9 +216,12 @@ public class AuthService {
 
         UserEntity user = userRepository.findWithSecurityById(current.getUserId())
                 .orElseThrow(() -> new AppException(ErrorCode.AUTH_SESSION_EXPIRED, "User not found"));
-        if (!"ACTIVE".equals(user.getStatus())) {
+        if ("DISABLED".equals(user.getStatus())) {
             revokeFamilyInternal(current.getTokenFamilyId(), now);
-            throw new AppException(ErrorCode.AUTH_ACCOUNT_DISABLED, "User inactive");
+            throw new AppException(ErrorCode.AUTH_ACCOUNT_DISABLED, "User disabled");
+        }
+        if ("LOCKED".equals(user.getStatus()) && user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
+            throw new AppException(ErrorCode.AUTH_ACCOUNT_LOCKED, "User temporarily locked");
         }
 
         // Rotate refresh token

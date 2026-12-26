@@ -265,11 +265,48 @@ class Phase3IdentityOrgIntegrationTest {
         assertThat(auditBody).contains("USER_CREATE");
         assertThat(auditBody).contains("CLASS_ARCHIVE");
 
-        // 10. Forgot password triggers Mailpit SMTP without failing
+        // 10. Verify SQL paginated search by role & duplicate studentOrStaffCode returns 409 DUPLICATE_RESOURCE
+        mockMvc.perform(get("/api/v1/users?role=STUDENT&page=0&size=2")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.items.length()").value(2));
+
+        mockMvc.perform(post("/api/v1/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "sv_dup_code",
+                                "email", "dupcode@examguard.local",
+                                "password", "Student@123",
+                                "fullName", "Duplicate Code",
+                                "studentOrStaffCode", "2311060397",
+                                "roleCodes", List.of("STUDENT")
+                        ))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_RESOURCE"));
+
+        // 11. Forgot password sends email to Mailpit -> extract token -> reset password -> login with new password!
         mockMvc.perform(post("/api/v1/auth/forgot-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("email", "nguyen.sv@examguard.local"))))
                 .andExpect(status().isAccepted());
+
+        var rest = org.springframework.web.client.RestClient.create("http://mailpit-test:8025");
+        JsonNode msgs = objectMapper.readTree(rest.get().uri("/api/v1/messages").retrieve().body(String.class));
+        assertThat(msgs.get("messages").size()).isGreaterThanOrEqualTo(1);
+        String msgId = msgs.get("messages").get(0).get("ID").asText();
+        JsonNode msgDetail = objectMapper.readTree(rest.get().uri("/api/v1/message/" + msgId).retrieve().body(String.class));
+        String mailText = msgDetail.get("Text").asText();
+        String resetToken = mailText.substring(mailText.indexOf("token=") + 6).trim();
+
+        mockMvc.perform(post("/api/v1/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("token", resetToken, "newPassword", "NewStudent@2026"))))
+                .andExpect(status().isNoContent());
+
+        // Login with new password succeeds!
+        loginAs("sv_nguyen", "NewStudent@2026");
     }
 }
 

@@ -4,7 +4,9 @@ import com.examguard.common.web.TraceIdFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -54,6 +56,24 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(ErrorCode.RESOURCE_NOT_FOUND.getHttpStatus())
                 .body(new ApiErrorResponse(ErrorCode.RESOURCE_NOT_FOUND.name(), traceId, Instant.now(), null));
+    }
+
+    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
+    public ResponseEntity<ApiErrorResponse> handleOptimisticLock(ObjectOptimisticLockingFailureException ex) {
+        String traceId = currentTraceId();
+        log.warn("Optimistic lock conflict [traceId={}]: {}", traceId, ex.getMessage());
+        return ResponseEntity
+                .status(ErrorCode.CONFLICT_CONCURRENT_UPDATE.getHttpStatus())
+                .body(new ApiErrorResponse(ErrorCode.CONFLICT_CONCURRENT_UPDATE.name(), traceId, Instant.now(), null));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleDataIntegrity(DataIntegrityViolationException ex) {
+        String traceId = currentTraceId();
+        log.warn("Data integrity violation [traceId={}]: {}", traceId, ex.getMostSpecificCause().getMessage());
+        return ResponseEntity
+                .status(ErrorCode.DUPLICATE_RESOURCE.getHttpStatus())
+                .body(new ApiErrorResponse(ErrorCode.DUPLICATE_RESOURCE.name(), traceId, Instant.now(), null));
     }
 
     @ExceptionHandler(Exception.class)
