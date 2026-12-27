@@ -1,0 +1,99 @@
+import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
+import { Eye } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { RoleShell } from '@/app/layouts/RoleShell';
+import { Button, DataTable, StatusTag } from '@/components/ui';
+import { extractUserError } from '@/lib/error-messages';
+import { proctoringApi, type ProctorSessionItem } from './proctoring.api';
+
+const STATUS_META: Record<string, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
+  DRAFT: { label: 'Nháp', tone: 'neutral' },
+  SCHEDULED: { label: 'Đã lên lịch', tone: 'info' },
+  READY: { label: 'Mở check-in', tone: 'info' },
+  LIVE: { label: 'Đang diễn ra', tone: 'success' },
+  PAUSED: { label: 'Tạm dừng', tone: 'warning' },
+  CLOSED: { label: 'Đã đóng', tone: 'neutral' },
+  CANCELLED: { label: 'Đã hủy', tone: 'danger' },
+  ARCHIVED: { label: 'Đã lưu trữ', tone: 'neutral' },
+};
+
+export function ProctorSessionsPage() {
+  const navigate = useNavigate();
+
+  const query = useQuery({
+    queryKey: ['proctor-sessions'],
+    queryFn: () => proctoringApi.listMonitorableSessions(),
+  });
+
+  const columns = useMemo<ColumnDef<ProctorSessionItem>[]>(
+    () => [
+      {
+        accessorKey: 'code',
+        header: 'Mã ca',
+        cell: ({ row }) => <span className="font-mono text-[13px] font-medium text-ink">{row.original.code}</span>,
+      },
+      {
+        accessorKey: 'title',
+        header: 'Ca thi / Đề thi',
+        cell: ({ row }) => (
+          <div>
+            <div className="text-[13px] font-medium text-ink">{row.original.title}</div>
+            <div className="text-[11px] text-muted">{row.original.examTitle}</div>
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'status',
+        header: 'Trạng thái',
+        cell: ({ row }) => {
+          const meta = STATUS_META[row.original.status] ?? { label: row.original.status, tone: 'neutral' as const };
+          return <StatusTag tone={meta.tone} label={meta.label} />;
+        },
+      },
+      {
+        accessorKey: 'activeAttemptCount',
+        header: 'Đang thi / Tổng',
+        cell: ({ row }) => (
+          <span className="tabular-nums text-[13px]">
+            {row.original.activeAttemptCount} / {row.original.studentCount}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'openAlertCount',
+        header: 'Tín hiệu cần xem',
+        cell: ({ row }) => (
+          <span className={`tabular-nums text-[13px] font-medium ${row.original.openAlertCount > 0 ? 'text-status-warning' : 'text-muted'}`}>
+            {row.original.openAlertCount}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: 'Thao tác',
+        cell: ({ row }) => (
+          <Button variant="primary" size="sm" onClick={() => navigate(`/proctor/sessions/${row.original.sessionId}`)}>
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Mở giám sát</span>
+          </Button>
+        ),
+      },
+    ],
+    [navigate],
+  );
+
+  return (
+    <RoleShell pageTitle="Giám sát ca thi">
+      <DataTable
+        columns={columns}
+        data={query.data ?? []}
+        loading={query.isLoading}
+        errorMessage={query.error ? extractUserError(query.error).message : null}
+        onRetry={() => void query.refetch()}
+        emptyMessage="Hiện chưa có ca thi nào được phân công giám sát."
+      />
+    </RoleShell>
+  );
+}

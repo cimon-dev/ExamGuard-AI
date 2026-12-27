@@ -42,6 +42,21 @@ public class FaceSettingsReader {
         return 180;
     }
 
+    public int getEvidenceRetentionDays() {
+        String raw = readSettingJson("retention.evidence_days");
+        if (raw != null) {
+            try {
+                JsonNode n = objectMapper.readTree(raw);
+                int days = n.asInt(30);
+                if (days >= 1 && days <= 3650) {
+                    return days;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return 30;
+    }
+
     public BigDecimal getSimilarityThreshold(BigDecimal modelDefault) {
         String raw = readSettingJson("ai.similarity_threshold");
         if (raw != null) {

@@ -9,6 +9,7 @@ from app.schemas.face import (
     AnalyzeFrameResponse,
     EnrollExtractRequest,
     EnrollExtractResponse,
+    HeadPoseEstimate,
     VerifyLivenessRequest,
     VerifyLivenessResponse,
 )
@@ -271,6 +272,21 @@ def analyze_frame(
     quality = evaluate_image_quality(img, face.bbox)
     if not quality.passed and quality.reasonCode:
         flags.append(f"LOW_QUALITY_{quality.reasonCode}")
+
+    head_pose = None
+    if face.kps is not None and face.kps.shape[0] >= 3:
+        left_eye_x = float(face.kps[0][0])
+        right_eye_x = float(face.kps[1][0])
+        nose_x = float(face.kps[2][0])
+        eye_span = abs(right_eye_x - left_eye_x)
+        if eye_span > 1e-3:
+            mid_x = (left_eye_x + right_eye_x) / 2.0
+            yaw = round((nose_x - mid_x) / (eye_span / 2.0), 4)
+            looking_away = abs(yaw) > 0.55
+            head_pose = HeadPoseEstimate(yaw=yaw, lookingAway=looking_away)
+            if looking_away:
+                flags.append("HEAD_TURNED_AWAY")
+
     latency_ms = int((time.perf_counter() - started) * 1000)
     logger.info("analyze-frame requestId=%s status=OK latencyMs=%d", correlation_id, latency_ms)
     return AnalyzeFrameResponse(
@@ -278,6 +294,7 @@ def analyze_frame(
         status="OK",
         faceCount=1,
         quality=quality,
+        headPose=head_pose,
         flags=flags,
         embedding=face.embedding.tolist(),
         modelName=adapter.model_name,

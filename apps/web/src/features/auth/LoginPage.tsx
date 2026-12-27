@@ -43,6 +43,8 @@ export function LoginPage() {
         navigate('/admin/users', { replace: true });
       } else if (res.user.permissions.includes('QUESTION_READ')) {
         navigate('/teacher/questions', { replace: true });
+      } else if (res.user.permissions.includes('PROCTORING_READ')) {
+        navigate('/proctor/sessions', { replace: true });
       } else if (res.user.roles.includes('STUDENT')) {
         navigate('/student/sessions', { replace: true });
       } else {

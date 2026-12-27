@@ -97,6 +97,36 @@ public class AiFaceClient {
         }
     }
 
+    public AiAnalyzeFrameResponse analyzeFrame(String imageBase64) {
+        String traceId = currentTraceId();
+        try {
+            AiAnalyzeFrameResponse response = restClient.post()
+                    .uri("/internal/v1/proctoring/analyze-frame")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("X-Service-Key", properties.internalSecret())
+                    .header("X-Correlation-Id", traceId)
+                    .body(Map.of("imageBase64", imageBase64))
+                    .retrieve()
+                    .body(AiAnalyzeFrameResponse.class);
+            if (response == null) {
+                throw new AiServiceUnavailableException("Empty response from AI analyze-frame", 502, "AI_EMPTY_RESPONSE");
+            }
+            return response;
+        } catch (AiServiceUnavailableException ex) {
+            throw ex;
+        } catch (RestClientResponseException ex) {
+            int code = ex.getStatusCode().value();
+            log.warn("AI analyze-frame HTTP error [traceId={}, httpStatus={}]", traceId, code);
+            if (code == 413) {
+                throw new AiPayloadTooLargeException("AI service rejected oversized frame payload");
+            }
+            throw new AiServiceUnavailableException("AI analyze-frame failed with HTTP " + code, code, "AI_HTTP_" + code);
+        } catch (Exception ex) {
+            log.warn("AI analyze-frame transport failure [traceId={}, errorType={}]", traceId, ex.getClass().getSimpleName());
+            throw new AiServiceUnavailableException("AI service unreachable or timed out", 503, "AI_TIMEOUT_OR_NETWORK");
+        }
+    }
+
     private String currentTraceId() {
         String t = MDC.get(TraceIdFilter.MDC_KEY);
         return (t != null && !t.isBlank()) ? t : "ai-call";
@@ -130,6 +160,25 @@ public class AiFaceClient {
             double livenessScore,
             int faceCount,
             AiQualityMetrics quality,
+            float[] embedding,
+            String modelName,
+            String modelVersion,
+            int latencyMs
+    ) {}
+
+    public record AiHeadPose(
+            double yaw,
+            boolean lookingAway
+    ) {}
+
+    public record AiAnalyzeFrameResponse(
+            String requestId,
+            String task,
+            String status,
+            int faceCount,
+            AiQualityMetrics quality,
+            AiHeadPose headPose,
+            List<String> flags,
             float[] embedding,
             String modelName,
             String modelVersion,

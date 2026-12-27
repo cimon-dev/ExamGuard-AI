@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Flag, Send } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Flag, Maximize2, Send } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ExamShell, type SaveSyncState } from '@/app/layouts/ExamShell';
-import { Button, Checkbox, Dialog, ErrorState, InlineAlert, LoadingState, useToast } from '@/components/ui';
+import { Button, Checkbox, Dialog, ErrorState, InlineAlert, LoadingState, StatusTag, useToast } from '@/components/ui';
 import {
   attemptsApi,
   pendingAnswerQueue,
   type AttemptWorkspace,
   type PendingAnswerOp,
 } from '@/features/attempts/attempts.api';
+import { useExamProctoring } from '@/features/proctoring/useExamProctoring';
 import { questionsApi, type QuestionAttachmentView } from '@/features/questions/questions.api';
 import { extractUserError } from '@/lib/error-messages';
 import { createIdempotencyKey } from '@/lib/http';
@@ -359,6 +360,15 @@ export function AttemptWorkspacePage() {
     [answers],
   );
 
+  const proctoring = useExamProctoring({
+    attemptId,
+    active: workspace?.attempt.status === 'IN_PROGRESS',
+    enableBrowserMonitoring: workspace?.attempt.enableBrowserMonitoring ?? false,
+    requireFullscreen: workspace?.attempt.requireFullscreen ?? false,
+    enableContinuousAi: workspace?.attempt.enableContinuousAi ?? false,
+    aiCheckIntervalSeconds: workspace?.attempt.aiCheckIntervalSeconds ?? 45,
+  });
+
   if (loading) {
     return (
       <div className="min-h-screen bg-page flex items-center justify-center">
@@ -399,6 +409,21 @@ export function AttemptWorkspacePage() {
           <InlineAlert
             tone="warning"
             message="Bài thi đang tạm dừng theo yêu cầu của giám thị. Đồng hồ đã được giữ nguyên."
+          />
+        </div>
+      ) : null}
+
+      {workspace.attempt.requireFullscreen && !proctoring.isFullscreen && !isPaused ? (
+        <div className="mb-4">
+          <InlineAlert
+            tone="info"
+            message="Ca thi khuyến nghị chế độ toàn màn hình trong khi làm bài."
+            action={
+              <Button variant="secondary" size="sm" onClick={() => void proctoring.requestFullscreenMode()}>
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Toàn màn hình</span>
+              </Button>
+            }
           />
         </div>
       ) : null}
@@ -525,6 +550,37 @@ export function AttemptWorkspacePage() {
             <div>Đã trả lời: {answeredCount} câu</div>
             <div>Chưa trả lời: {questions.length - answeredCount} câu</div>
           </div>
+
+          {workspace.attempt.enableContinuousAi ? (
+            <div className="border-t border-line pt-3 space-y-2">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-medium text-ink">Camera giám sát</span>
+                <StatusTag
+                  tone={proctoring.cameraState === 'ready' && !proctoring.cameraTrackLost ? 'success' : 'warning'}
+                  label={proctoring.cameraState === 'ready' && !proctoring.cameraTrackLost ? 'Hoạt động' : 'Tạm ngắt'}
+                />
+              </div>
+              <div className="aspect-[4/3] w-full border border-line bg-subtle overflow-hidden flex items-center justify-center">
+                <video
+                  ref={proctoring.videoRef}
+                  playsInline
+                  muted
+                  className={`h-full w-full object-cover ${proctoring.cameraState === 'ready' && !proctoring.cameraTrackLost ? 'block' : 'hidden'}`}
+                />
+                {proctoring.cameraState !== 'ready' || proctoring.cameraTrackLost ? (
+                  <div className="flex flex-col items-center gap-1 text-[11px] text-muted px-2 text-center">
+                    <Camera className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>{proctoring.cameraError ?? 'Camera đang tạm ngắt'}</span>
+                  </div>
+                ) : null}
+              </div>
+              {proctoring.cameraState !== 'ready' || proctoring.cameraTrackLost ? (
+                <Button variant="secondary" size="sm" onClick={() => void proctoring.restartCamera()}>
+                  Bật lại camera
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </aside>
       </div>
 

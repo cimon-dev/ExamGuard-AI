@@ -9,6 +9,7 @@ import java.util.UUID;
 
 public interface ExamSessionProctorRepository extends JpaRepository<ExamSessionProctorEntity, UUID> {
     List<ExamSessionProctorEntity> findBySessionIdOrderByAssignedAtAsc(UUID sessionId);
+    List<ExamSessionProctorEntity> findByUserIdOrderByAssignedAtDesc(UUID userId);
     Optional<ExamSessionProctorEntity> findBySessionIdAndUserId(UUID sessionId, UUID userId);
     boolean existsBySessionIdAndUserId(UUID sessionId, UUID userId);
 }

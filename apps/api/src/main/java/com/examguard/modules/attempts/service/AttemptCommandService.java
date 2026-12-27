@@ -952,6 +952,10 @@ public class AttemptCommandService {
                 policy.requireFaceVerification(),
                 policy.allowBackNavigation(),
                 policy.allowReviewBeforeSubmit(),
+                policy.enableBrowserMonitoring(),
+                policy.requireFullscreen(),
+                policy.enableContinuousAi(),
+                policy.aiCheckIntervalSeconds(),
                 now,
                 attempt.getStartedAt(),
                 attempt.getDeadlineAt(),
@@ -984,7 +988,15 @@ public class AttemptCommandService {
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam session not found"));
     }
 
-    private record PolicyFlags(boolean requireFaceVerification, boolean allowBackNavigation, boolean allowReviewBeforeSubmit) {}
+    private record PolicyFlags(
+            boolean requireFaceVerification,
+            boolean allowBackNavigation,
+            boolean allowReviewBeforeSubmit,
+            boolean enableBrowserMonitoring,
+            boolean requireFullscreen,
+            boolean enableContinuousAi,
+            int aiCheckIntervalSeconds
+    ) {}
 
     private PolicyFlags readPolicyFlags(ExamSessionEntity session) {
         Optional<ExamSessionPolicyVersionEntity> pv = sessionPolicyRepository
@@ -995,12 +1007,16 @@ public class AttemptCommandService {
                 return new PolicyFlags(
                         n.path("requireFaceVerification").asBoolean(false),
                         n.path("allowBackNavigation").asBoolean(true),
-                        n.path("allowReviewBeforeSubmit").asBoolean(true)
+                        n.path("allowReviewBeforeSubmit").asBoolean(true),
+                        n.path("enableBrowserMonitoring").asBoolean(true),
+                        n.path("requireFullscreen").asBoolean(false),
+                        n.path("enableContinuousAi").asBoolean(false),
+                        n.path("aiCheckIntervalSeconds").asInt(45)
                 );
             } catch (Exception ignored) {
             }
         }
-        return new PolicyFlags(false, true, true);
+        return new PolicyFlags(false, true, true, true, false, false, 45);
     }
 
     private List<UUID> parseUuidList(String json) {

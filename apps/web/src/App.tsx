@@ -15,6 +15,8 @@ import { ExamsPage } from '@/features/exams/ExamsPage';
 import { FaceProfilePage } from '@/features/face/FaceProfilePage';
 import { SessionCheckInPage } from '@/features/face/SessionCheckInPage';
 import { OrganizationPage } from '@/features/organization/OrganizationPage';
+import { ProctorMonitorPage } from '@/features/proctoring/ProctorMonitorPage';
+import { ProctorSessionsPage } from '@/features/proctoring/ProctorSessionsPage';
 import { QuestionsPage } from '@/features/questions/QuestionsPage';
 import { RolesPage } from '@/features/roles/RolesPage';
 import { SessionResultsPage } from '@/features/sessions/SessionResultsPage';
@@ -39,6 +41,7 @@ function RootRedirect() {
   if (!user) return <Navigate to="/login" replace />;
   if (user.permissions.includes('USER_READ')) return <Navigate to="/admin/users" replace />;
   if (user.permissions.includes('QUESTION_READ')) return <Navigate to="/teacher/questions" replace />;
+  if (user.permissions.includes('PROCTORING_READ')) return <Navigate to="/proctor/sessions" replace />;
   if (user.roles.includes('STUDENT')) return <Navigate to="/student/sessions" replace />;
   return <Navigate to="/account" replace />;
 }
@@ -133,6 +136,22 @@ function AppRoutes() {
         element={
           <ProtectedRoute requiredPermission="RESULT_READ">
             <SessionResultsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/proctor/sessions"
+        element={
+          <ProtectedRoute requiredPermission="PROCTORING_READ">
+            <ProctorSessionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/proctor/sessions/:sessionId"
+        element={
+          <ProtectedRoute requiredPermission="PROCTORING_READ">
+            <ProctorMonitorPage />
           </ProtectedRoute>
         }
       />

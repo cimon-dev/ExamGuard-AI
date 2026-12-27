@@ -93,6 +93,9 @@ app:
     secret-key: ${MINIO_ROOT_PASSWORD:examguard_minio_dev_pass}
     evidence-bucket: ${MINIO_BUCKET_EVIDENCE:examguard-evidence}
     attachments-bucket: ${MINIO_BUCKET_ATTACHMENTS:examguard-attachments}
+  evidence:
+    signing-secret: ${EVIDENCE_SIGNING_SECRET:change-me-evidence-hmac-signing-secret}
+    url-ttl-seconds: ${EVIDENCE_URL_TTL_SECONDS:60}
   smtp:
     enabled: ${SMTP_ENABLED:false}
     from: ${SMTP_FROM:no-reply@examguard.local}

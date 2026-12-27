@@ -11,6 +11,10 @@ export interface AttemptState {
   requireFaceVerification: boolean;
   allowBackNavigation: boolean;
   allowReviewBeforeSubmit: boolean;
+  enableBrowserMonitoring: boolean;
+  requireFullscreen: boolean;
+  enableContinuousAi: boolean;
+  aiCheckIntervalSeconds: number;
   serverNow: string;
   startedAt: string | null;
   deadlineAt: string | null;

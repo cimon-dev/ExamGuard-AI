@@ -48,6 +48,11 @@ class VerifyLivenessResponse(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class HeadPoseEstimate(BaseModel):
+    yaw: float
+    lookingAway: bool
+
+
 class AnalyzeFrameRequest(BaseModel):
     imageBase64: str = Field(..., min_length=32)
 
@@ -58,6 +63,7 @@ class AnalyzeFrameResponse(BaseModel):
     status: Literal["OK", "NO_FACE", "MULTIPLE_FACES", "OBSTRUCTED"]
     faceCount: int
     quality: QualityMetrics
+    headPose: HeadPoseEstimate | None = None
     flags: list[str]
     embedding: list[float] | None = None
     modelName: str

@@ -185,3 +185,34 @@ def test_payload_limit_rejects_over_8mb_and_never_logs_biometrics(caplog):
     assert img_b64[:24] not in combined_logs
     assert "0.044194" not in combined_logs
 
+
+def test_proctoring_analyze_frame_states_and_head_pose():
+    client = TestClient(app)
+    headers = {"X-Service-Key": settings.ai_internal_secret, "X-Correlation-Id": "trace-proc"}
+    img_b64 = _make_textured_b64_image()
+
+    # 1. Obstructed (pitch black) -> OBSTRUCTED
+    dark = np.zeros((240, 320, 3), dtype=np.uint8)
+    _, dark_buf = cv2.imencode(".jpg", dark)
+    dark_b64 = base64.b64encode(dark_buf.tobytes()).decode("ascii")
+    app.state.face_adapter = FakeFaceAdapter(0)
+    res_obs = client.post("/internal/v1/proctoring/analyze-frame", json={"imageBase64": dark_b64}, headers=headers)
+    assert res_obs.status_code == 200
+    assert res_obs.json()["status"] == "OBSTRUCTED"
+    assert "CAMERA_OBSTRUCTED" in res_obs.json()["flags"]
+
+    # 2. Multiple faces -> MULTIPLE_FACES
+    app.state.face_adapter = FakeFaceAdapter(2)
+    res_multi = client.post("/internal/v1/proctoring/analyze-frame", json={"imageBase64": img_b64}, headers=headers)
+    assert res_multi.status_code == 200
+    assert res_multi.json()["status"] == "MULTIPLE_FACES"
+    assert res_multi.json()["faceCount"] == 2
+    assert res_multi.json()["embedding"] is None
+
+    # 3. Single face -> OK with embedding
+    app.state.face_adapter = FakeFaceAdapter(1)
+    res_ok = client.post("/internal/v1/proctoring/analyze-frame", json={"imageBase64": img_b64}, headers=headers)
+    assert res_ok.status_code == 200
+    assert res_ok.json()["status"] == "OK"
+    assert len(res_ok.json()["embedding"]) == 512
+

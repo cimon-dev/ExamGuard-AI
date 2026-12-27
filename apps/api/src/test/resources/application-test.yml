@@ -27,4 +27,7 @@ app:
     max-verify-retries: 3
     challenge-ttl-seconds: 45
     consent-version: v1.0-BVDLCN-2025
+  evidence:
+    signing-secret: test-evidence-hmac-signing-secret-32-bytes
+    url-ttl-seconds: 60
 
