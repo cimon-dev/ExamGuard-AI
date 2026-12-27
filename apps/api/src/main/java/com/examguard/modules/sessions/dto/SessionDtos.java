@@ -54,7 +54,9 @@ public final class SessionDtos {
             String studentCode,
             String accessStatus,
             String assignedVariantCode,
-            Instant assignedAt
+            Instant assignedAt,
+            UUID latestAttemptId,
+            String latestAttemptStatus
     ) {}
 
     public record SessionProctorView(
@@ -113,6 +115,8 @@ public final class SessionDtos {
             int durationMinutes,
             String sessionStatus,
             String assignedVariantCode,
+            boolean requireFaceVerification,
+            boolean requireLiveness,
             UUID latestAttemptId,
             String latestAttemptStatus,
             Instant latestSubmittedAt

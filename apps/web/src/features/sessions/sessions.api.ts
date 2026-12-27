@@ -32,6 +32,8 @@ export interface SessionStudentItem {
   accessStatus: 'ALLOWED' | 'REMOVED' | 'RETAKE_GRANTED';
   assignedVariantCode: string;
   assignedAt: string;
+  latestAttemptId: string | null;
+  latestAttemptStatus: string | null;
 }
 
 export interface SessionProctorItem {
@@ -67,6 +69,8 @@ export interface StudentSessionCardItem {
   durationMinutes: number;
   sessionStatus: SessionStatus;
   assignedVariantCode: string;
+  requireFaceVerification: boolean;
+  requireLiveness: boolean;
   latestAttemptId: string | null;
   latestAttemptStatus: string | null;
   latestSubmittedAt: string | null;

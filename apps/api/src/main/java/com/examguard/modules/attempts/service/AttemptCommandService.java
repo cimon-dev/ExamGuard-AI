@@ -199,21 +199,90 @@ public class AttemptCommandService {
     }
 
     /**
-     * Phase 5 device/readiness verification hook (Phase 6 plugs real Face + Active Liveness into AUTHENTICATING -> READY).
+     * Device/readiness verification hook when face verification is NOT required by policy.
+     * When requireFaceVerification is enabled, students MUST complete Face + Active Liveness
+     * (or receive manual Proctor approval) — direct bypass is rejected with 403 FACE_VERIFICATION_REQUIRED.
      */
     @Transactional
     public AttemptStateResponse markReadyAfterVerification(UUID attemptId) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = findAttemptForOwner(attemptId, actor);
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
+        PolicyFlags policy = readPolicyFlags(session);
         Instant now = Instant.now();
 
         if ("AUTHENTICATING".equals(attempt.getStatus())) {
+            if (policy.requireFaceVerification()) {
+                throw new AppException(ErrorCode.FACE_VERIFICATION_REQUIRED,
+                        "Face verification is required before transitioning to READY");
+            }
             transition(attempt, "READY", now);
             attemptRepository.save(attempt);
+        } else if ("REQUIRES_REVIEW".equals(attempt.getStatus())) {
+            throw new AppException(ErrorCode.FACE_VERIFICATION_REQUIRED,
+                    "Attempt requires manual proctor approval before starting");
         } else if (!"READY".equals(attempt.getStatus()) && !"IN_PROGRESS".equals(attempt.getStatus())) {
             throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Attempt cannot transition to READY from " + attempt.getStatus());
         }
+        return toAttemptStateResponse(attempt, session, policy, now, false);
+    }
+
+    /**
+     * Internal hook called exclusively by FaceVerificationService upon VERIFIED decision.
+     */
+    @Transactional
+    public String markReadyByFaceVerification(UUID attemptId) {
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        Instant now = Instant.now();
+        if ("AUTHENTICATING".equals(attempt.getStatus()) || "REQUIRES_REVIEW".equals(attempt.getStatus())) {
+            transition(attempt, "READY", now);
+            attemptRepository.save(attempt);
+            auditService.record("ATTEMPT_FACE_VERIFIED", "EXAM_ATTEMPT", attempt.getId().toString(), null,
+                    Map.of("status", "AUTHENTICATING"),
+                    Map.of("status", "READY"));
+        }
+        return attempt.getStatus();
+    }
+
+    /**
+     * Internal hook called by FaceVerificationService on max retries exceeded or AI unavailability.
+     */
+    @Transactional
+    public String markRequiresReviewFromAuth(UUID attemptId, String reason) {
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        Instant now = Instant.now();
+        String prev = attempt.getStatus();
+        if ("AUTHENTICATING".equals(prev)) {
+            transition(attempt, "REQUIRES_REVIEW", now);
+            attemptRepository.save(attempt);
+            auditService.record("ATTEMPT_CHECKIN_MANUAL_REVIEW", "EXAM_ATTEMPT", attempt.getId().toString(), reason,
+                    Map.of("status", prev),
+                    Map.of("status", "REQUIRES_REVIEW"));
+        }
+        return attempt.getStatus();
+    }
+
+    /**
+     * Proctor / Teacher manual approval when face verification fell back to MANUAL_REVIEW or SERVICE_UNAVAILABLE.
+     */
+    @Transactional
+    public AttemptStateResponse approveCheckInManually(UUID attemptId, String reason) {
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
+        Instant now = Instant.now();
+        String prev = attempt.getStatus();
+        if (!"REQUIRES_REVIEW".equals(prev) && !"AUTHENTICATING".equals(prev)) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION,
+                    "Attempt cannot be manually approved from state " + prev);
+        }
+        transition(attempt, "READY", now);
+        attemptRepository.save(attempt);
+        auditService.record("ATTEMPT_CHECKIN_MANUAL_APPROVE", "EXAM_ATTEMPT", attempt.getId().toString(), reason.trim(),
+                Map.of("status", prev),
+                Map.of("status", "READY"));
         return toAttemptStateResponse(attempt, session, readPolicyFlags(session), now, false);
     }
 
@@ -266,6 +335,9 @@ public class AttemptCommandService {
             duplicateDevice = registerDeviceSession(attempt, actor.userId(), req, clientIp, now);
         } else if ("INTERRUPTED".equals(attempt.getStatus()) || "RECONNECTING".equals(attempt.getStatus())) {
             return reconnectAttempt(attemptId, req, clientIp);
+        } else if ("AUTHENTICATING".equals(attempt.getStatus()) || "REQUIRES_REVIEW".equals(attempt.getStatus())) {
+            throw new AppException(ErrorCode.FACE_VERIFICATION_REQUIRED,
+                    "Student must complete face verification or proctor approval before starting attempt");
         } else {
             throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Cannot start attempt from state " + attempt.getStatus());
         }

@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.routes import health, internal
 from app.core.config import settings
@@ -12,6 +14,34 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("examguard.ai")
+
+
+class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
+    """Enforces strict total HTTP payload limit (<= 8 MB) in RAM before JSON parsing."""
+
+    def __init__(self, app, max_bytes: int) -> None:
+        super().__init__(app)
+        self._max_bytes = max_bytes
+
+    async def dispatch(self, request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self._max_bytes:
+                    return JSONResponse(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        content={"detail": {"code": "PAYLOAD_TOO_LARGE"}},
+                    )
+            except ValueError:
+                pass
+
+        body = await request.body()
+        if len(body) > self._max_bytes:
+            return JSONResponse(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                content={"detail": {"code": "PAYLOAD_TOO_LARGE"}},
+            )
+        return await call_next(request)
 
 
 @asynccontextmanager
@@ -40,6 +70,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(PayloadSizeLimitMiddleware, max_bytes=settings.ai_max_payload_bytes)
 app.include_router(health.router)
 app.include_router(internal.router)
 

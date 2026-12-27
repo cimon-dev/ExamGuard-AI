@@ -153,3 +153,35 @@ def test_liveness_decision_rules_reject_static_photo_and_accept_blink_and_turn()
     right_res = evaluate_landmark_sequence("TURN_RIGHT", [0.30] * 5, [-0.01, 0.08, 0.27, 0.12, 0.0], motion=4.0)
     assert right_res.passed is True
 
+
+def test_quality_rejects_non_frontal_pose_for_enrollment():
+    rng = np.random.default_rng(7)
+    img = np.clip(rng.normal(130, 35, (300, 300, 3)), 0, 255).astype(np.uint8)
+    # Eyes at x=100, x=180 (center=140, half-span=40); nose far off-center at x=175 -> asymmetry=0.875 > 0.48
+    kps_profile = np.array([[100, 110], [180, 110], [175, 145], [115, 180], [165, 180]], dtype=np.float32)
+    q_bad = evaluate_image_quality(img, (60, 60, 240, 240), kps=kps_profile, require_frontal=True)
+    assert q_bad.passed is False
+    assert q_bad.reasonCode == "NOT_FRONTAL"
+
+    kps_frontal = np.array([[100, 110], [180, 110], [142, 145], [115, 180], [165, 180]], dtype=np.float32)
+    q_ok = evaluate_image_quality(img, (60, 60, 240, 240), kps=kps_frontal, require_frontal=True)
+    assert q_ok.passed is True
+
+
+def test_payload_limit_rejects_over_8mb_and_never_logs_biometrics(caplog):
+    client = TestClient(app)
+    headers = {"X-Service-Key": settings.ai_internal_secret, "X-Correlation-Id": "trace-limit"}
+    app.state.face_adapter = FakeFaceAdapter(1)
+
+    oversized_payload = {"imageBase64": "A" * (settings.ai_max_payload_bytes + 1024)}
+    res_big = client.post("/internal/v1/face/enroll-extract", json=oversized_payload, headers=headers)
+    assert res_big.status_code == 413
+
+    img_b64 = _make_textured_b64_image()
+    with caplog.at_level("INFO"):
+        res_ok = client.post("/internal/v1/face/enroll-extract", json={"imageBase64": img_b64}, headers=headers)
+    assert res_ok.status_code == 200
+    combined_logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert img_b64[:24] not in combined_logs
+    assert "0.044194" not in combined_logs
+

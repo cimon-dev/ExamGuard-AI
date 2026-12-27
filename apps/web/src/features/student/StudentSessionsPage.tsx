@@ -91,6 +91,12 @@ export function StudentSessionsPage() {
           if (s.latestAttemptStatus === 'IN_PROGRESS' || s.latestAttemptStatus === 'INTERRUPTED') {
             return <StatusTag tone="warning" label="Đang làm bài" />;
           }
+          if (s.latestAttemptStatus === 'REQUIRES_REVIEW') {
+            return <StatusTag tone="warning" label="Chờ giám thị duyệt" />;
+          }
+          if (s.latestAttemptStatus === 'READY') {
+            return <StatusTag tone="success" label="Đã xác thực" />;
+          }
           const meta = SESSION_LABELS[s.sessionStatus];
           return <StatusTag tone={meta.tone} label={meta.label} />;
         },
@@ -113,6 +119,20 @@ export function StudentSessionsPage() {
               <Button variant="primary" size="sm" onClick={() => navigate(`/student/attempts/${s.latestAttemptId}`)}>
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Tiếp tục làm bài</span>
+              </Button>
+            );
+          }
+          if (s.requireFaceVerification) {
+            const canCheckIn = s.sessionStatus === 'READY' || s.sessionStatus === 'LIVE';
+            return (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!canCheckIn}
+                onClick={() => navigate(`/student/sessions/${s.sessionId}/check-in`)}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{s.latestAttemptStatus === 'READY' ? 'Vào làm bài' : 'Check-in & Vào thi'}</span>
               </Button>
             );
           }

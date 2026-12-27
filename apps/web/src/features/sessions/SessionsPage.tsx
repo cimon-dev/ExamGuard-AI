@@ -17,6 +17,7 @@ import {
   useToast,
 } from '@/components/ui';
 import { examsApi } from '@/features/exams/exams.api';
+import { faceApi } from '@/features/face/face.api';
 import { orgApi } from '@/features/organization/org.api';
 import { usersApi } from '@/features/users/users.api';
 import { extractUserError } from '@/lib/error-messages';
@@ -65,6 +66,7 @@ export function SessionsPage() {
   // Detail & Roster Drawer
   const [detailSessionId, setDetailSessionId] = useState<string | null>(null);
   const [addStudentId, setAddStudentId] = useState('');
+  const [approveTarget, setApproveTarget] = useState<{ attemptId: string; fullName: string } | null>(null);
 
   // Confirm status transition
   const [transitionTarget, setTransitionTarget] = useState<{
@@ -189,6 +191,17 @@ export function SessionsPage() {
       notify('Đã gỡ thí sinh khỏi ca thi.', 'success');
       void queryClient.invalidateQueries({ queryKey: ['session-detail', detailSessionId] });
       void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+    },
+    onError: (err) => notify(extractUserError(err).message, 'danger'),
+  });
+
+  const approveCheckInMutation = useMutation({
+    mutationFn: ({ attemptId, reason }: { attemptId: string; reason: string }) =>
+      faceApi.approveCheckIn(attemptId, reason),
+    onSuccess: () => {
+      notify('Đã phê duyệt check-in cho thí sinh.', 'success');
+      setApproveTarget(null);
+      void queryClient.invalidateQueries({ queryKey: ['session-detail', detailSessionId] });
     },
     onError: (err) => notify(extractUserError(err).message, 'danger'),
   });
@@ -514,6 +527,16 @@ export function SessionsPage() {
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
+                          {st.latestAttemptId &&
+                          (st.latestAttemptStatus === 'REQUIRES_REVIEW' || st.latestAttemptStatus === 'AUTHENTICATING') ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setApproveTarget({ attemptId: st.latestAttemptId!, fullName: st.fullName })}
+                            >
+                              Duyệt check-in
+                            </Button>
+                          ) : null}
                           <span className="font-mono text-[12px] text-muted">Mã {st.assignedVariantCode}</span>
                           <Button variant="ghost" size="sm" onClick={() => removeStudentMutation.mutate(st.studentId)}>
                             Gỡ
@@ -527,6 +550,22 @@ export function SessionsPage() {
           </div>
         ) : null}
       </Drawer>
+
+      {/* Manual Check-In Approval Confirm Dialog */}
+      <ConfirmActionDialog
+        open={Boolean(approveTarget)}
+        onClose={() => setApproveTarget(null)}
+        title={`Phê duyệt check-in — ${approveTarget?.fullName ?? ''}`}
+        consequence="Thí sinh sẽ được chuyển sang trạng thái sẵn sàng và có thể bấm Bắt đầu làm bài. Thao tác này được lưu nhật ký kiểm toán."
+        confirmLabel="Xác nhận duyệt"
+        tone="warning"
+        loading={approveCheckInMutation.isPending}
+        onConfirm={(reason) => {
+          if (approveTarget) {
+            approveCheckInMutation.mutate({ attemptId: approveTarget.attemptId, reason });
+          }
+        }}
+      />
 
       {/* Transition Confirm Dialog */}
       <ConfirmActionDialog

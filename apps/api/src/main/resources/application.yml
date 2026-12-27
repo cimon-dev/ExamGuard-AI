@@ -80,6 +80,13 @@ app:
     internal-secret: ${AI_INTERNAL_SECRET:dev-internal-ai-secret-change-me}
     connect-timeout-ms: 2000
     read-timeout-ms: 8000
+  biometric:
+    aes-key-v1: ${BIOMETRIC_AES_KEY_V1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+    active-key-version: ${BIOMETRIC_ACTIVE_KEY_VERSION:1}
+    similarity-threshold: ${AI_SIMILARITY_THRESHOLD:0.35}
+    max-verify-retries: ${BIOMETRIC_MAX_VERIFY_RETRIES:3}
+    challenge-ttl-seconds: ${BIOMETRIC_CHALLENGE_TTL_SECONDS:45}
+    consent-version: ${BIOMETRIC_CONSENT_VERSION:v1.0-BVDLCN-2025}
   storage:
     endpoint: ${MINIO_ENDPOINT:http://minio:9000}
     access-key: ${MINIO_ROOT_USER:examguard_minio}

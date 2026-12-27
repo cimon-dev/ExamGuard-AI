@@ -137,8 +137,14 @@ public class ExamSessionService {
             userRepository.findAllById(userIds).forEach(u -> userMap.put(u.getId(), u));
         }
 
+        Map<UUID, ExamAttemptEntity> latestAttemptByStudent = new HashMap<>();
+        for (ExamAttemptEntity a : attemptRepository.findBySessionIdOrderByCreatedAtDesc(sessionId)) {
+            latestAttemptByStudent.putIfAbsent(a.getStudentId(), a);
+        }
+
         List<SessionStudentView> studentViews = students.stream().map(s -> {
             UserEntity u = userMap.get(s.getStudentId());
+            ExamAttemptEntity latest = latestAttemptByStudent.get(s.getStudentId());
             return new SessionStudentView(
                     s.getStudentId(),
                     u != null ? u.getUsername() : "—",
@@ -146,7 +152,9 @@ public class ExamSessionService {
                     (u != null && u.getProfile() != null) ? u.getProfile().getStudentOrStaffCode() : null,
                     s.getAccessStatus(),
                     s.getAssignedVariantCode(),
-                    s.getAssignedAt()
+                    s.getAssignedAt(),
+                    latest != null ? latest.getId() : null,
+                    latest != null ? latest.getStatus() : null
             );
         }).toList();
 
@@ -433,6 +441,12 @@ public class ExamSessionService {
             List<ExamAttemptEntity> myAttempts = attemptRepository
                     .findBySessionIdAndStudentIdOrderByAttemptNoDesc(s.getId(), actor.userId());
             ExamAttemptEntity latest = myAttempts.isEmpty() ? null : myAttempts.get(0);
+            Map<String, Object> activePolicy = policyVersionRepository
+                    .findBySessionIdAndVersionNo(s.getId(), s.getActivePolicyVersionNo())
+                    .map(pv -> parseMap(pv.getPolicySnapshotJson()))
+                    .orElse(Map.of());
+            boolean requireFace = Boolean.TRUE.equals(activePolicy.get("requireFaceVerification"));
+            boolean requireLiveness = Boolean.TRUE.equals(activePolicy.get("requireLiveness"));
 
             items.add(new StudentSessionItem(
                     s.getId(),
@@ -445,6 +459,8 @@ public class ExamSessionService {
                     s.getDurationMinutes(),
                     s.getStatus(),
                     enr.getAssignedVariantCode(),
+                    requireFace,
+                    requireLiveness,
                     latest != null ? latest.getId() : null,
                     latest != null ? latest.getStatus() : null,
                     latest != null ? latest.getSubmittedAt() : null

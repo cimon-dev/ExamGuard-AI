@@ -87,7 +87,7 @@ def enroll_extract(
         )
 
     face = faces[0]
-    quality = evaluate_image_quality(img, face.bbox)
+    quality = evaluate_image_quality(img, face.bbox, face.kps, require_frontal=True)
     latency_ms = int((time.perf_counter() - started) * 1000)
     if not quality.passed:
         logger.info("enroll-extract requestId=%s status=LOW_QUALITY reason=%s latencyMs=%d", correlation_id, quality.reasonCode, latency_ms)

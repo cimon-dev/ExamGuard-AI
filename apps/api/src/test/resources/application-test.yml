@@ -20,4 +20,11 @@ app:
     internal-secret: test-secret
     connect-timeout-ms: 1000
     read-timeout-ms: 2000
+  biometric:
+    aes-key-v1: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+    active-key-version: 1
+    similarity-threshold: 0.35
+    max-verify-retries: 3
+    challenge-ttl-seconds: 45
+    consent-version: v1.0-BVDLCN-2025
 

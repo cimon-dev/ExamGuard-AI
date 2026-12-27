@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { BookOpen, Building2, CalendarClock, ClipboardList, FileCheck, FileText, LogOut, ShieldCheck, UserCircle, Users } from 'lucide-react';
+import { BookOpen, Building2, CalendarClock, ClipboardList, FileCheck, FileText, LogOut, ScanFace, ShieldCheck, UserCircle, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell, type NavItem } from '@/app/layouts/AppShell';
 import { Button } from '@/components/ui';
@@ -36,6 +36,7 @@ export function RoleShell({ pageTitle, pageActions, children }: RoleShellProps) 
   }
   if (user?.roles.includes('STUDENT')) {
     navItems.push({ to: '/student/sessions', label: 'Ca thi của tôi', icon: <FileCheck className="h-4 w-4" aria-hidden="true" /> });
+    navItems.push({ to: '/student/face-profile', label: 'Khuôn mặt mẫu', icon: <ScanFace className="h-4 w-4" aria-hidden="true" /> });
   }
   if (user?.permissions.includes('AUDIT_READ')) {
     navItems.push({ to: '/admin/audit-logs', label: 'Nhật ký hệ thống', icon: <FileText className="h-4 w-4" aria-hidden="true" /> });

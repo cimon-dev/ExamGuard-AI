@@ -12,6 +12,8 @@ import { useAuthStore } from '@/features/auth/auth.store';
 import { UiPreviewPage } from '@/features/dev-preview/UiPreviewPage';
 import { ExamDetailPage } from '@/features/exams/ExamDetailPage';
 import { ExamsPage } from '@/features/exams/ExamsPage';
+import { FaceProfilePage } from '@/features/face/FaceProfilePage';
+import { SessionCheckInPage } from '@/features/face/SessionCheckInPage';
 import { OrganizationPage } from '@/features/organization/OrganizationPage';
 import { QuestionsPage } from '@/features/questions/QuestionsPage';
 import { RolesPage } from '@/features/roles/RolesPage';
@@ -139,6 +141,22 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <StudentSessionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/student/face-profile"
+        element={
+          <ProtectedRoute>
+            <FaceProfilePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/student/sessions/:sessionId/check-in"
+        element={
+          <ProtectedRoute>
+            <SessionCheckInPage />
           </ProtectedRoute>
         }
       />

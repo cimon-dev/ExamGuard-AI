@@ -7,11 +7,29 @@ MIN_BLUR_VARIANCE = 35.0
 MIN_BRIGHTNESS = 40.0
 MAX_BRIGHTNESS = 225.0
 MIN_FACE_RATIO = 0.03
+MAX_FRONTAL_ASYMMETRY = 0.48
+
+
+def _is_frontal_pose(kps: np.ndarray | None) -> bool:
+    """Checks 5-point landmarks [left_eye, right_eye, nose, left_mouth, right_mouth] for frontal alignment."""
+    if kps is None or kps.shape[0] < 3:
+        return True
+    left_eye_x = float(kps[0][0])
+    right_eye_x = float(kps[1][0])
+    nose_x = float(kps[2][0])
+    eye_span = abs(right_eye_x - left_eye_x)
+    if eye_span < 1e-3:
+        return False
+    mid_x = (left_eye_x + right_eye_x) / 2.0
+    asymmetry = abs(nose_x - mid_x) / (eye_span / 2.0)
+    return asymmetry <= MAX_FRONTAL_ASYMMETRY
 
 
 def evaluate_image_quality(
     image_bgr: np.ndarray,
     bbox: tuple[float, float, float, float] | None = None,
+    kps: np.ndarray | None = None,
+    require_frontal: bool = False,
 ) -> QualityMetrics:
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     h, w = gray.shape[:2]
@@ -44,6 +62,9 @@ def evaluate_image_quality(
     elif bbox is not None and face_ratio < MIN_FACE_RATIO:
         passed = False
         reason = "FACE_TOO_SMALL"
+    elif require_frontal and not _is_frontal_pose(kps):
+        passed = False
+        reason = "NOT_FRONTAL"
 
     return QualityMetrics(
         blur=round(blur, 2),
