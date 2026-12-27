@@ -21,20 +21,20 @@
 | **Phase 5** | Slice 3: Exam Sessions, Workspace, Autosave & Scoring | §5.E, §5.F, §5.G, §6, §7, §10 | `V3` (13 bảng) | [06-phase5-sessions-workspace-and-scoring.md](./06-phase5-sessions-workspace-and-scoring.md) | `[x]` | `[x]` | `7be62d0` |
 | **Phase 6** | Slice 4: Face Enrollment, Verification & Active Liveness | §5.H, §8, §10, §16 (Luật BVDLCN 2025) | `V4` (6 bảng) | [07-phase6-face-verification-and-liveness.md](./07-phase6-face-verification-and-liveness.md) | `[x]` | `[x]` | `bb0858f` |
 | **Phase 7** | Slice 5: Browser & Continuous AI Proctoring + WS Alerts | §5.I, §5.J, §9, §10, §11 | `V5` (4 bảng) | [08-phase7-browser-and-continuous-proctoring.md](./08-phase7-browser-and-continuous-proctoring.md) | `[x]` | `[x]` | `57c5f07` |
-| **Phase 8** | Slice 6: Teacher Control Center, Incidents & Notifications | §5.K, §5.L, §5.M, §6, §10 | `V6` (10 bảng) | [09-phase8-teacher-control-and-incidents.md](./09-phase8-teacher-control-and-incidents.md) | `[x]` | `[x]` | `main` |
-| **Phase 9** | Slice 7: Analytics, Retention, Full Test & VPS Deploy | §5.N, §5.O, §16–§18, §21–§22, `NR-02` | — | [10-phase9-analytics-hardening-and-vps-deploy.md](./10-phase9-analytics-hardening-and-vps-deploy.md) | `[ ]` | `[ ]` | — |
+| **Phase 8** | Slice 6: Teacher Control Center, Incidents & Notifications | §5.K, §5.L, §5.M, §6, §10 | `V6` (10 bảng) | [09-phase8-teacher-control-and-incidents.md](./09-phase8-teacher-control-and-incidents.md) | `[x]` | `[x]` | `9ab61bd` |
+| **Phase 9** | Slice 7: Analytics, Retention, Full Test & VPS Deploy | §5.N, §5.O, §16–§18, §21–§22, `NR-02` | — | [10-phase9-analytics-hardening-and-vps-deploy.md](./10-phase9-analytics-hardening-and-vps-deploy.md) | `[x]` | `[x]` | `main` |
 
 ---
 
 ## Kiểm tra Phủ Kín Master Spec v2 (§1–§24)
 
-- `[ ]` **§1–§3** Công nghệ, Phạm vi, 10 Nguyên tắc bất biến
-- `[ ]` **§4** 4 Vai trò & Toàn bộ Permission Codes + Data Scope
-- `[ ]` **§5.A–§5.O** Đủ 15 phân hệ chức năng (A→O)
-- `[ ]` **§6–§7** Đủ 6 luồng nghiệp vụ chính & 13 trạng thái Attempt + Server Timer
-- `[ ]` **§8–§9** So sánh ≥2 model AI, Liveness MVP, Threat Matrix, Explainable Risk Score
+- `[x]` **§1–§3** Công nghệ, Phạm vi, 10 Nguyên tắc bất biến
+- `[x]` **§4** 4 Vai trò & Toàn bộ Permission Codes + Data Scope
+- `[x]` **§5.A–§5.O** Đủ 15 phân hệ chức năng (A→O)
+- `[x]` **§6–§7** Đủ 6 luồng nghiệp vụ chính & 13 trạng thái Attempt + Server Timer
+- `[x]` **§8–§9** So sánh ≥2 model AI, Liveness MVP, Threat Matrix, Explainable Risk Score
 - `[x]` **§10** Đủ 65/65 bảng dữ liệu qua 6 mốc Flyway (`V1`–`V6`)
-- `[ ]` **§11–§12** Chuẩn REST `/api/v1`, STOMP WebSocket, Internal AI HTTP, Monorepo
-- `[ ]` **§13–§14 + `NR-03..05`** Code rules, Minimal UI (`0px`, ít màu, ít khối), Error Mapping tiếng Việt
-- `[ ]` **§16–§18** Bảo mật, Quyền riêng tư (Luật BVDLCN 2025), Functional/AI/Browser/Load tests
-- `[ ]` **§21–§22 + `NR-02`** 12 bước Demo chuẩn, Giới hạn khoa học trung thực, Deploy VPS sẵn sàng
+- `[x]` **§11–§12** Chuẩn REST `/api/v1`, STOMP WebSocket, Internal AI HTTP, Monorepo
+- `[x]` **§13–§14 + `NR-03..05`** Code rules, Minimal UI (`0px`, ít màu, ít khối), Error Mapping tiếng Việt
+- `[x]` **§16–§18** Bảo mật, Quyền riêng tư (Luật BVDLCN 2025), Functional/AI/Browser/Load tests
+- `[x]` **§21–§22 + `NR-02`** 12 bước Demo chuẩn, Giới hạn khoa học trung thực, Deploy VPS sẵn sàng

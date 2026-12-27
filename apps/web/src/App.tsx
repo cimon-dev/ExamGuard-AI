@@ -20,12 +20,14 @@ import { OrganizationPage } from '@/features/organization/OrganizationPage';
 import { ProctorMonitorPage } from '@/features/proctoring/ProctorMonitorPage';
 import { ProctorSessionsPage } from '@/features/proctoring/ProctorSessionsPage';
 import { QuestionsPage } from '@/features/questions/QuestionsPage';
+import { ReportsPage } from '@/features/reports/ReportsPage';
 import { RolesPage } from '@/features/roles/RolesPage';
 import { SessionResultsPage } from '@/features/sessions/SessionResultsPage';
 import { SessionsPage } from '@/features/sessions/SessionsPage';
 import { AttemptReceiptPage } from '@/features/student/AttemptReceiptPage';
 import { AttemptWorkspacePage } from '@/features/student/AttemptWorkspacePage';
 import { StudentSessionsPage } from '@/features/student/StudentSessionsPage';
+import { SystemSettingsPage } from '@/features/system/SystemSettingsPage';
 import { UsersPage } from '@/features/users/UsersPage';
 
 const queryClient = new QueryClient({
@@ -102,6 +104,14 @@ function AppRoutes() {
         }
       />
       <Route
+        path="/admin/settings"
+        element={
+          <ProtectedRoute requiredPermission="SYSTEM_CONFIG">
+            <SystemSettingsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/teacher/questions"
         element={
           <ProtectedRoute requiredPermission="QUESTION_READ">
@@ -154,6 +164,22 @@ function AppRoutes() {
         element={
           <ProtectedRoute requiredPermission="RESULT_READ">
             <SessionResultsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/reports"
+        element={
+          <ProtectedRoute requiredPermission="RESULT_READ">
+            <ReportsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/reports/:sessionId"
+        element={
+          <ProtectedRoute requiredPermission="RESULT_READ">
+            <ReportsPage />
           </ProtectedRoute>
         }
       />

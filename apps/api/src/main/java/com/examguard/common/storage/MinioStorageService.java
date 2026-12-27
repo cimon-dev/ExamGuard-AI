@@ -90,6 +90,24 @@ public class MinioStorageService {
         }
     }
 
+    public boolean objectExists(String bucket, String objectKey) {
+        try {
+            client.statObject(StatObjectArgs.builder().bucket(bucket).object(objectKey).build());
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    public boolean ping() {
+        try {
+            client.listBuckets();
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     private void ensureBucket(String bucket) {
         if (ensuredBuckets.contains(bucket)) return;
         synchronized (this) {
