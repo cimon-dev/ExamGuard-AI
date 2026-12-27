@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { BarChart3, Eye, Plus, Users } from 'lucide-react';
+import { BarChart3, Eye, Plus, SlidersHorizontal, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
@@ -323,6 +323,10 @@ export function SessionsPage() {
                   Tiếp tục ca
                 </Button>
               ) : null}
+              <Button variant="secondary" size="sm" onClick={() => navigate(`/teacher/sessions/${s.id}/control`)}>
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Điều hành</span>
+              </Button>
               <Button variant="ghost" size="sm" onClick={() => navigate(`/proctor/sessions/${s.id}`)}>
                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Giám sát</span>

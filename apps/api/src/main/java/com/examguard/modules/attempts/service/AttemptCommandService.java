@@ -3,6 +3,7 @@ package com.examguard.modules.attempts.service;
 import com.examguard.common.error.AppException;
 import com.examguard.common.error.ErrorCode;
 import com.examguard.modules.audit.service.AuditService;
+import com.examguard.modules.incidents.service.IncidentService;
 import com.examguard.modules.attempts.dto.AttemptDtos.*;
 import com.examguard.modules.attempts.entity.*;
 import com.examguard.modules.attempts.repository.*;
@@ -75,6 +76,7 @@ public class AttemptCommandService {
     private final QuestionAttachmentRepository attachmentRepository;
     private final ScoringService scoringService;
     private final AuditService auditService;
+    private final IncidentService incidentService;
     private final ObjectMapper objectMapper;
 
     public AttemptCommandService(
@@ -92,6 +94,7 @@ public class AttemptCommandService {
             QuestionAttachmentRepository attachmentRepository,
             ScoringService scoringService,
             AuditService auditService,
+            IncidentService incidentService,
             ObjectMapper objectMapper
     ) {
         this.attemptRepository = attemptRepository;
@@ -108,6 +111,7 @@ public class AttemptCommandService {
         this.attachmentRepository = attachmentRepository;
         this.scoringService = scoringService;
         this.auditService = auditService;
+        this.incidentService = incidentService;
         this.objectMapper = objectMapper;
     }
 
@@ -433,6 +437,13 @@ public class AttemptCommandService {
                             current != null ? current.getAnswerVersion() : 0L,
                             current != null ? current.getSavedAt() : now
                     ));
+                    incidentService.openSystemIncident(
+                            attempt.getSessionId(), attempt.getId(), attempt.getStudentId(),
+                            "ANSWER_SYNC_CONFLICT", "MEDIUM",
+                            "Xung đột đồng bộ đáp án khi kết nối lại",
+                            "Phiên bản đáp án từ máy thí sinh lệch so với máy chủ (question=" + op.examVersionQuestionId() + ").",
+                            actor.userId()
+                    );
                 } else {
                     throw ex;
                 }
@@ -823,6 +834,15 @@ public class AttemptCommandService {
         ds.setActive(true);
         ds.setConnectedAt(now);
         deviceSessionRepository.save(ds);
+        if (duplicate) {
+            incidentService.openSystemIncident(
+                    attempt.getSessionId(), attempt.getId(), userId,
+                    "DUPLICATE_DEVICE_SESSION", "HIGH",
+                    "Phát hiện đăng nhập bài thi trên thiết bị khác",
+                    "Thí sinh kết nối cùng lượt thi từ fingerprint mới; phiên thiết bị trước đó đã tự ngắt.",
+                    userId
+            );
+        }
         return duplicate;
     }
 

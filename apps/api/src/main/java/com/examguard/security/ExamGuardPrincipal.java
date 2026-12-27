@@ -1,5 +1,6 @@
 package com.examguard.security;
 
+import java.security.Principal;
 import java.util.Set;
 import java.util.UUID;
 
@@ -9,7 +10,11 @@ public record ExamGuardPrincipal(
         Set<String> roles,
         Set<String> permissions,
         UUID tokenFamilyId
-) {
+) implements Principal {
+    @Override
+    public String getName() {
+        return userId.toString();
+    }
     public boolean hasRole(String roleCode) {
         return roles.contains(roleCode);
     }

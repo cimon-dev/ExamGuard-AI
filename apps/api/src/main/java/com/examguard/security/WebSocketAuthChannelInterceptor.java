@@ -37,6 +37,10 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             Pattern.compile("^/topic/sessions/([0-9a-fA-F-]{36})/(overview|student-status|alerts|incidents)$");
     private static final Pattern ATTEMPT_USER_QUEUE_PATTERN =
             Pattern.compile("^/user/queue/attempt/([0-9a-fA-F-]{36})/(control|timer|recovery)$");
+    private static final Pattern ATTEMPT_TOPIC_PATTERN =
+            Pattern.compile("^/topic/attempts/([0-9a-fA-F-]{36})/(control|timer|recovery)$");
+    private static final Pattern USER_NOTIF_TOPIC_PATTERN =
+            Pattern.compile("^/topic/users/([0-9a-fA-F-]{36})/notifications$");
 
     private final JwtTokenProvider tokenProvider;
     private final RedisSecurityStore redisSecurityStore;
@@ -127,6 +131,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         }
 
         Matcher attemptMatcher = ATTEMPT_USER_QUEUE_PATTERN.matcher(dest);
+        if (!attemptMatcher.matches()) {
+            attemptMatcher = ATTEMPT_TOPIC_PATTERN.matcher(dest);
+        }
         if (attemptMatcher.matches()) {
             UUID attemptId = UUID.fromString(attemptMatcher.group(1));
             if (principal.hasRole("ADMIN")) {
@@ -140,6 +147,16 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             }
             log.warn("Denied WS attempt queue SUBSCRIBE [userId={}, dest={}]", principal.userId(), dest);
             throw new AccessDeniedException("Cannot subscribe to another student's attempt queue");
+        }
+
+        Matcher userNotifMatcher = USER_NOTIF_TOPIC_PATTERN.matcher(dest);
+        if (userNotifMatcher.matches()) {
+            UUID targetUserId = UUID.fromString(userNotifMatcher.group(1));
+            if (principal.userId().equals(targetUserId)) {
+                return;
+            }
+            log.warn("Denied WS user notification SUBSCRIBE [userId={}, dest={}]", principal.userId(), dest);
+            throw new AccessDeniedException("Cannot subscribe to another user's notifications");
         }
 
         log.warn("Denied unknown WS SUBSCRIBE destination [userId={}, dest={}]", principal.userId(), dest);
@@ -170,3 +187,4 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         return null;
     }
 }
+

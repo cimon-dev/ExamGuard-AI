@@ -292,7 +292,8 @@ class Phase3IdentityOrgIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of("email", "nguyen.sv@examguard.local"))))
                 .andExpect(status().isAccepted());
 
-        var rest = org.springframework.web.client.RestClient.create("http://mailpit-test:8025");
+        String mailpitUrl = System.getenv().getOrDefault("MAILPIT_API_URL", "http://mailpit:8025");
+        var rest = org.springframework.web.client.RestClient.create(mailpitUrl);
         JsonNode msgs = objectMapper.readTree(rest.get().uri("/api/v1/messages").retrieve().body(String.class));
         assertThat(msgs.get("messages").size()).isGreaterThanOrEqualTo(1);
         String msgId = msgs.get("messages").get(0).get("ID").asText();

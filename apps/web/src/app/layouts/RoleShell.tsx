@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
-import { BookOpen, Building2, CalendarClock, ClipboardList, Eye, FileCheck, FileText, LogOut, ScanFace, ShieldCheck, UserCircle, Users } from 'lucide-react';
+import { AlertTriangle, BookOpen, Building2, CalendarClock, ClipboardList, Eye, FileCheck, FileText, LogOut, ScanFace, ShieldCheck, UserCircle, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell, type NavItem } from '@/app/layouts/AppShell';
 import { Button } from '@/components/ui';
 import { useAuthStore } from '@/features/auth/auth.store';
+import { NotificationBell } from '@/features/notifications/NotificationBell';
 
 interface RoleShellProps {
   pageTitle: string;
@@ -37,6 +38,9 @@ export function RoleShell({ pageTitle, pageActions, children }: RoleShellProps) 
   if (user?.permissions.includes('PROCTORING_READ')) {
     navItems.push({ to: '/proctor/sessions', label: 'Giám sát', icon: <Eye className="h-4 w-4" aria-hidden="true" /> });
   }
+  if (user?.permissions.includes('INCIDENT_ASSIGN') || user?.permissions.includes('INCIDENT_RESOLVE')) {
+    navItems.push({ to: '/teacher/incidents', label: 'Sự cố', icon: <AlertTriangle className="h-4 w-4" aria-hidden="true" /> });
+  }
   if (user?.roles.includes('STUDENT')) {
     navItems.push({ to: '/student/sessions', label: 'Ca thi của tôi', icon: <FileCheck className="h-4 w-4" aria-hidden="true" /> });
     navItems.push({ to: '/student/face-profile', label: 'Khuôn mặt mẫu', icon: <ScanFace className="h-4 w-4" aria-hidden="true" /> });
@@ -59,6 +63,7 @@ export function RoleShell({ pageTitle, pageActions, children }: RoleShellProps) 
       headerRight={
         user ? (
           <div className="flex items-center gap-3 pl-3 border-l border-line">
+            <NotificationBell />
             <span className="text-[13px] text-ink font-medium">{user.fullName}</span>
             <Button variant="ghost" size="sm" onClick={() => void handleLogout()}>
               <LogOut className="h-4 w-4" aria-hidden="true" />

@@ -20,6 +20,7 @@ import com.examguard.modules.face.repository.FaceVerificationLogRepository;
 import com.examguard.modules.face.repository.ModelRegistryRepository;
 import com.examguard.modules.face.service.BiometricCryptoService;
 import com.examguard.modules.face.service.FaceSettingsReader;
+import com.examguard.modules.incidents.service.IncidentService;
 import com.examguard.modules.proctoring.dto.ProctoringDtos.*;
 import com.examguard.modules.proctoring.entity.*;
 import com.examguard.modules.proctoring.repository.*;
@@ -92,6 +93,7 @@ public class ProctoringService {
     private final BiometricCryptoService cryptoService;
     private final FaceSettingsReader settingsReader;
     private final EvidenceService evidenceService;
+    private final IncidentService incidentService;
     private final AuditService auditService;
     private final SimpMessagingTemplate messagingTemplate;
     private final TransactionTemplate txTemplate;
@@ -116,6 +118,7 @@ public class ProctoringService {
             BiometricCryptoService cryptoService,
             FaceSettingsReader settingsReader,
             EvidenceService evidenceService,
+            IncidentService incidentService,
             AuditService auditService,
             SimpMessagingTemplate messagingTemplate,
             PlatformTransactionManager txManager,
@@ -139,6 +142,7 @@ public class ProctoringService {
         this.cryptoService = cryptoService;
         this.settingsReader = settingsReader;
         this.evidenceService = evidenceService;
+        this.incidentService = incidentService;
         this.auditService = auditService;
         this.messagingTemplate = messagingTemplate;
         this.objectMapper = objectMapper;
@@ -702,6 +706,20 @@ public class ProctoringService {
         review.setNote(req.note().trim());
         review.setCreatedAt(now);
         reviewRepository.save(review);
+
+        // Auto-create a real ExamIncident when proctor escalates a proctoring alert!
+        if ("ESCALATE_INCIDENT".equals(decision)) {
+            incidentService.openSystemIncident(
+                    alert.getSessionId(),
+                    alert.getAttemptId(),
+                    attempt.getStudentId(),
+                    "PROCTORING_" + alert.getAlertType(),
+                    Set.of("HIGH", "CRITICAL").contains(alert.getSeverity()) ? alert.getSeverity() : "MEDIUM",
+                    "Chuyển sự cố từ cảnh báo giám sát: " + alert.getAlertType(),
+                    req.note().trim(),
+                    actor.userId()
+            );
+        }
 
         // Recalculate attempt risk score immediately (FALSE_POSITIVE subtracts this alert's contribution)
         BigDecimal newRisk = recalculateAndSaveRiskScore(attempt, now);

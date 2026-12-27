@@ -9,11 +9,13 @@ import { LoginPage } from '@/features/auth/LoginPage';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
 import { useAuthStore } from '@/features/auth/auth.store';
+import { TeacherControlCenterPage } from '@/features/control/TeacherControlCenterPage';
 import { UiPreviewPage } from '@/features/dev-preview/UiPreviewPage';
 import { ExamDetailPage } from '@/features/exams/ExamDetailPage';
 import { ExamsPage } from '@/features/exams/ExamsPage';
 import { FaceProfilePage } from '@/features/face/FaceProfilePage';
 import { SessionCheckInPage } from '@/features/face/SessionCheckInPage';
+import { IncidentsPage } from '@/features/incidents/IncidentsPage';
 import { OrganizationPage } from '@/features/organization/OrganizationPage';
 import { ProctorMonitorPage } from '@/features/proctoring/ProctorMonitorPage';
 import { ProctorSessionsPage } from '@/features/proctoring/ProctorSessionsPage';
@@ -128,6 +130,22 @@ function AppRoutes() {
         element={
           <ProtectedRoute requiredPermission="SESSION_CREATE">
             <SessionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/sessions/:sessionId/control"
+        element={
+          <ProtectedRoute requiredPermission="ATTEMPT_READ">
+            <TeacherControlCenterPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/incidents"
+        element={
+          <ProtectedRoute requiredPermission="PROCTORING_READ">
+            <IncidentsPage />
           </ProtectedRoute>
         }
       />

@@ -9,8 +9,11 @@ import {
   type AttemptWorkspace,
   type PendingAnswerOp,
 } from '@/features/attempts/attempts.api';
+import { createAttemptControlStompClient, type StudentControlCommandMessage } from '@/features/control/control.api';
+import { faceApi, type FaceChallengeResponse } from '@/features/face/face.api';
 import { useExamProctoring } from '@/features/proctoring/useExamProctoring';
 import { questionsApi, type QuestionAttachmentView } from '@/features/questions/questions.api';
+import { authTokenStore } from '@/lib/auth-storage';
 import { extractUserError } from '@/lib/error-messages';
 import { createIdempotencyKey } from '@/lib/http';
 
@@ -70,6 +73,15 @@ export function AttemptWorkspacePage() {
 
   const [submitOpen, setSubmitOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Realtime teacher control states (Phase 8)
+  const [pauseNotice, setPauseNotice] = useState<string | null>(null);
+  const [teacherBanner, setTeacherBanner] = useState<string | null>(null);
+  const [reverifyOpen, setReverifyOpen] = useState(false);
+  const [reverifyMessage, setReverifyMessage] = useState<string | null>(null);
+  const [reverifyChallenge, setReverifyChallenge] = useState<FaceChallengeResponse | null>(null);
+  const [reverifyLoading, setReverifyLoading] = useState(false);
+  const [reverifyError, setReverifyError] = useState<string | null>(null);
 
   const deadlineMsRef = useRef<number | null>(null);
   const serverOffsetMsRef = useRef<number>(0);
@@ -291,6 +303,87 @@ export function AttemptWorkspacePage() {
     };
   }, [attemptId, applyServerTimer, flushPendingQueue]);
 
+  // Realtime STOMP control channel from Teacher Control Center (Phase 8)
+  useEffect(() => {
+    const token = authTokenStore.getAccessToken();
+    if (!attemptId || !token) return;
+
+    const handleCommand = (cmd: StudentControlCommandMessage) => {
+      if (cmd.deadlineAt || typeof cmd.remainingSeconds === 'number') {
+        applyServerTimer(cmd.serverNow, cmd.deadlineAt, cmd.remainingSeconds ?? 0);
+      }
+
+      switch (cmd.command) {
+        case 'TIMER_UPDATED':
+          notify(cmd.message ?? 'Thời gian làm bài đã được cập nhật.', 'info');
+          break;
+        case 'ATTEMPT_PAUSED':
+          setPauseNotice(cmd.message ?? 'Bài thi đang tạm dừng theo yêu cầu của giám thị.');
+          setWorkspace((prev) => (prev ? { ...prev, attempt: { ...prev.attempt, status: 'PAUSED' } } : prev));
+          notify('Bài thi đang tạm dừng. Đồng hồ đã giữ nguyên.', 'warning');
+          break;
+        case 'ATTEMPT_RESUMED':
+          setPauseNotice(null);
+          setWorkspace((prev) => (prev ? { ...prev, attempt: { ...prev.attempt, status: 'IN_PROGRESS' } } : prev));
+          notify(cmd.message ?? 'Bài thi đã được tiếp tục và cộng bù thời gian tạm dừng.', 'success');
+          break;
+        case 'FORCE_SUBMITTED':
+          pendingAnswerQueue.clear(attemptId);
+          notify('Giám thị đã thu bài thi của bạn.', 'warning');
+          navigate(`/student/attempts/${attemptId}/receipt`, { replace: true });
+          break;
+        case 'ATTEMPT_RESHUFFLED':
+          notify('Đề thi vừa được cập nhật thứ tự hiển thị. Các đáp án đã chọn vẫn được giữ nguyên.', 'info');
+          void loadWorkspace();
+          break;
+        case 'FORCE_REVERIFY':
+          setReverifyMessage(cmd.message ?? 'Giám thị yêu cầu bạn thực hiện xác thực khuôn mặt lại.');
+          setReverifyChallenge(null);
+          setReverifyError(null);
+          setReverifyOpen(true);
+          break;
+        case 'TEACHER_MESSAGE':
+          setTeacherBanner(cmd.message ?? 'Giảng viên vừa gửi một thông báo mới.');
+          break;
+        case 'ATTEMPT_RESET':
+          pendingAnswerQueue.clear(attemptId);
+          notify(cmd.message ?? 'Giảng viên đã cấp lượt thi mới cho bạn.', 'warning');
+          navigate('/student/sessions', { replace: true });
+          break;
+        case 'ATTEMPT_VOIDED':
+        case 'ACCESS_LOCKED':
+          pendingAnswerQueue.clear(attemptId);
+          notify(cmd.message ?? 'Trạng thái lượt thi đã thay đổi. Vui lòng liên hệ giám thị.', 'danger');
+          navigate('/student/sessions', { replace: true });
+          break;
+      }
+    };
+
+    const client = createAttemptControlStompClient({
+      accessToken: token,
+      attemptId,
+      onCommand: handleCommand,
+    });
+    client.activate();
+    return () => {
+      void client.deactivate();
+    };
+  }, [attemptId, applyServerTimer, loadWorkspace, navigate, notify]);
+
+  const handleStartReverifyChallenge = async () => {
+    if (!attemptId) return;
+    setReverifyLoading(true);
+    setReverifyError(null);
+    try {
+      const ch = await faceApi.createChallenge(attemptId);
+      setReverifyChallenge(ch);
+    } catch (err) {
+      setReverifyError(extractUserError(err).message);
+    } finally {
+      setReverifyLoading(false);
+    }
+  };
+
   const handleSelectOption = (questionId: string, optionId: string, questionType: 'SINGLE_CHOICE' | 'MULTIPLE_CHOICE' | 'TRUE_FALSE') => {
     if (!attemptId || workspace?.attempt.status !== 'IN_PROGRESS') return;
 
@@ -405,10 +498,24 @@ export function AttemptWorkspacePage() {
       }
     >
       {isPaused ? (
-        <div className="mb-4">
+        <div className="mb-4" data-testid="attempt-paused-banner">
           <InlineAlert
             tone="warning"
-            message="Bài thi đang tạm dừng theo yêu cầu của giám thị. Đồng hồ đã được giữ nguyên."
+            message={pauseNotice ?? 'Bài thi đang tạm dừng theo yêu cầu của giám thị. Đồng hồ đã được giữ nguyên.'}
+          />
+        </div>
+      ) : null}
+
+      {teacherBanner ? (
+        <div className="mb-4" data-testid="teacher-message-banner">
+          <InlineAlert
+            tone="info"
+            message={`Thông báo từ giảng viên: ${teacherBanner}`}
+            action={
+              <Button variant="ghost" size="sm" onClick={() => setTeacherBanner(null)}>
+                Đã hiểu
+              </Button>
+            }
           />
         </div>
       ) : null}
@@ -611,6 +718,57 @@ export function AttemptWorkspacePage() {
             />
           ) : null}
           <p className="text-muted">Sau khi nộp bài, bạn sẽ không thể chỉnh sửa đáp án nữa.</p>
+        </div>
+      </Dialog>
+
+      {/* Mid-Exam Reverification Modal triggered by Teacher Control Center */}
+      <Dialog
+        open={reverifyOpen}
+        onClose={() => setReverifyOpen(false)}
+        title="Yêu cầu xác thực lại khuôn mặt"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setReverifyOpen(false)}>
+              Đóng tạm
+            </Button>
+            {!reverifyChallenge ? (
+              <Button
+                variant="primary"
+                loading={reverifyLoading}
+                onClick={() => void handleStartReverifyChallenge()}
+              >
+                Bắt đầu xác thực lại
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  notify('Đã ghi nhận yêu cầu xác thực. Tiếp tục giữ khuôn mặt trước camera.', 'info');
+                  setReverifyOpen(false);
+                }}
+              >
+                Hoàn tất
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="space-y-3 text-[13px] text-ink" data-testid="reverify-dialog-body">
+          <InlineAlert
+            tone="warning"
+            message={reverifyMessage ?? 'Giám thị yêu cầu bạn xác thực lại khuôn mặt giữa giờ.'}
+          />
+          {reverifyError ? <InlineAlert tone="danger" message={reverifyError} /> : null}
+          {reverifyChallenge ? (
+            <div className="border border-line bg-subtle p-3 space-y-1">
+              <div className="text-[12px] text-muted">Hướng dẫn thử thách:</div>
+              <div className="text-[14px] font-semibold text-ink">{reverifyChallenge.instruction}</div>
+            </div>
+          ) : (
+            <p className="text-muted">
+              Vui lòng ngồi chính diện trước camera, đảm bảo đủ ánh sáng và bấm &ldquo;Bắt đầu xác thực lại&rdquo;.
+            </p>
+          )}
         </div>
       </Dialog>
     </ExamShell>

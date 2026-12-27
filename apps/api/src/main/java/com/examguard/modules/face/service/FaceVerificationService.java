@@ -12,6 +12,7 @@ import com.examguard.modules.face.client.AiFaceClient.*;
 import com.examguard.modules.face.dto.FaceDtos.*;
 import com.examguard.modules.face.entity.*;
 import com.examguard.modules.face.repository.*;
+import com.examguard.modules.incidents.service.IncidentService;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,6 +50,7 @@ public class FaceVerificationService {
     private final AiInferenceLogRepository aiInferenceLogRepository;
     private final ExamAttemptRepository attemptRepository;
     private final AttemptCommandService attemptCommandService;
+    private final IncidentService incidentService;
     private final AiFaceClient aiFaceClient;
     private final BiometricCryptoService cryptoService;
     private final FaceSettingsReader settingsReader;
@@ -64,6 +66,7 @@ public class FaceVerificationService {
             AiInferenceLogRepository aiInferenceLogRepository,
             ExamAttemptRepository attemptRepository,
             AttemptCommandService attemptCommandService,
+            IncidentService incidentService,
             AiFaceClient aiFaceClient,
             BiometricCryptoService cryptoService,
             FaceSettingsReader settingsReader,
@@ -78,6 +81,7 @@ public class FaceVerificationService {
         this.aiInferenceLogRepository = aiInferenceLogRepository;
         this.attemptRepository = attemptRepository;
         this.attemptCommandService = attemptCommandService;
+        this.incidentService = incidentService;
         this.aiFaceClient = aiFaceClient;
         this.cryptoService = cryptoService;
         this.settingsReader = settingsReader;
@@ -272,6 +276,14 @@ public class FaceVerificationService {
             } else if ("MANUAL_REVIEW".equals(effectiveDecision)) {
                 attemptStatus = attemptCommandService.markRequiresReviewFromAuth(req.attemptId(),
                         "Quá số lần thử xác thực khuôn mặt (" + maxRetries + ")");
+                attemptRepository.findById(req.attemptId()).ifPresent(att ->
+                        incidentService.openSystemIncident(
+                                att.getSessionId(), att.getId(), actor.userId(),
+                                "FACE_REPEATED_MISMATCH", "HIGH",
+                                "Xác thực khuôn mặt thất bại nhiều lần — cần duyệt thủ công",
+                                "Thí sinh vượt quá giới hạn thử xác thực khuôn mặt (" + maxRetries + " lần).",
+                                actor.userId()
+                        ));
             } else {
                 attemptStatus = attemptRepository.findById(req.attemptId())
                         .map(ExamAttemptEntity::getStatus)
@@ -335,6 +347,14 @@ public class FaceVerificationService {
             // Never flag cheating on AI outage: route calmly to MANUAL_REVIEW per §3 #5 & §8
             String attemptStatus = attemptCommandService.markRequiresReviewFromAuth(
                     req.attemptId(), "Dịch vụ xác thực khuôn mặt tạm gián đoạn — chuyển giám thị xác nhận");
+            attemptRepository.findById(req.attemptId()).ifPresent(att ->
+                    incidentService.openSystemIncident(
+                            att.getSessionId(), att.getId(), userId,
+                            "AI_SERVICE_UNAVAILABLE", "MEDIUM",
+                            "Dịch vụ AI xác thực khuôn mặt tạm gián đoạn",
+                            "Hệ thống chuyển thí sinh sang xác nhận thủ công để tránh gián đoạn làm bài.",
+                            userId
+                    ));
 
             return new VerifyFaceResponse(
                     vlog.getId(),
