@@ -9,7 +9,8 @@ public record ExamGuardPrincipal(
         String username,
         Set<String> roles,
         Set<String> permissions,
-        UUID tokenFamilyId
+        UUID tokenFamilyId,
+        boolean mustChangePassword
 ) implements Principal {
     @Override
     public String getName() {

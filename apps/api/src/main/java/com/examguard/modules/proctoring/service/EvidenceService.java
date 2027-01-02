@@ -9,8 +9,7 @@ import com.examguard.modules.face.service.FaceSettingsReader;
 import com.examguard.modules.proctoring.dto.ProctoringDtos.EvidenceAccessUrlResponse;
 import com.examguard.modules.proctoring.entity.EvidenceAssetEntity;
 import com.examguard.modules.proctoring.repository.EvidenceAssetRepository;
-import com.examguard.modules.sessions.repository.ExamSessionProctorRepository;
-import com.examguard.modules.sessions.repository.ExamSessionRepository;
+import com.examguard.modules.sessions.service.SessionAccessGuard;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
 import org.slf4j.Logger;
@@ -40,8 +39,7 @@ public class EvidenceService {
     private final MinioStorageService storageService;
     private final EvidenceProperties evidenceProperties;
     private final FaceSettingsReader settingsReader;
-    private final ExamSessionProctorRepository sessionProctorRepository;
-    private final ExamSessionRepository sessionRepository;
+    private final SessionAccessGuard sessionAccessGuard;
     private final AuditService auditService;
 
     public EvidenceService(
@@ -49,16 +47,14 @@ public class EvidenceService {
             MinioStorageService storageService,
             EvidenceProperties evidenceProperties,
             FaceSettingsReader settingsReader,
-            ExamSessionProctorRepository sessionProctorRepository,
-            ExamSessionRepository sessionRepository,
+            SessionAccessGuard sessionAccessGuard,
             AuditService auditService
     ) {
         this.evidenceRepository = evidenceRepository;
         this.storageService = storageService;
         this.evidenceProperties = evidenceProperties;
         this.settingsReader = settingsReader;
-        this.sessionProctorRepository = sessionProctorRepository;
-        this.sessionRepository = sessionRepository;
+        this.sessionAccessGuard = sessionAccessGuard;
         this.auditService = auditService;
     }
 
@@ -179,11 +175,7 @@ public class EvidenceService {
         if (!hasPerm) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Missing proctoring permission");
         }
-        boolean assigned = sessionProctorRepository.existsBySessionIdAndUserId(sessionId, actor.userId())
-                || sessionRepository.findById(sessionId).map(s -> s.getCreatedBy().equals(actor.userId())).orElse(false);
-        if (!assigned) {
-            throw new AppException(ErrorCode.ACCESS_DENIED, "Not assigned to monitor this exam session");
-        }
+        sessionAccessGuard.enforceView(actor, sessionId);
     }
 
     private String sign(UUID evidenceId, UUID actorId, long expEpoch) {

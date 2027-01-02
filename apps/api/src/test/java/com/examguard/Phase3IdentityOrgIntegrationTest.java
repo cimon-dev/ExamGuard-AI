@@ -125,7 +125,7 @@ class Phase3IdentityOrgIntegrationTest {
         String studentId = objectMapper.readTree(studentCreate.getResponse().getContentAsString()).get("id").asText();
 
         // 5. RBAC & IDOR check: Student denied admin endpoints with 403 ACCESS_DENIED
-        String studentToken = loginAs("sv_nguyen", "Student@123").get("accessToken").asText();
+        String studentToken = TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", "sv_nguyen", "Student@123");
         mockMvc.perform(get("/api/v1/users").header("Authorization", "Bearer " + studentToken))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));

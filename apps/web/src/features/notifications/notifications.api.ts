@@ -1,6 +1,7 @@
 import { Client } from '@stomp/stompjs';
 import type { PageResponse } from '@/features/questions/questions.api';
 import { http } from '@/lib/http';
+import { refreshConnectToken } from '@/lib/stomp';
 
 export interface NotificationItem {
   id: string;
@@ -42,6 +43,7 @@ export function createUserNotificationStompClient(params: {
     connectHeaders: {
       Authorization: `Bearer ${params.accessToken}`,
     },
+    beforeConnect: refreshConnectToken,
     reconnectDelay: 5000,
     heartbeatIncoming: 15000,
     heartbeatOutgoing: 15000,

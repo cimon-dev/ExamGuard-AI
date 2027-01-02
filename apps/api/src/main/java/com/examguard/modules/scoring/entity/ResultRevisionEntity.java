@@ -37,7 +37,8 @@ public class ResultRevisionEntity {
     @Column(name = "details_json", columnDefinition = "jsonb")
     private String detailsJson;
 
-    @Column(name = "changed_by", nullable = false)
+    /** NULL when the server itself re-graded an auto-submitted attempt. */
+    @Column(name = "changed_by")
     private UUID changedBy;
 
     @Column(name = "created_at", nullable = false)

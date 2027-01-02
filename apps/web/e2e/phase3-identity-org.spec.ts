@@ -74,9 +74,9 @@ test.describe('Phase 3 E2E — Identity, RBAC, Organization & Audit (Live Docker
     // 7. Verify Audit Logs captured USER_CREATE and ORG_CREATE + Before/After Drawer
     await page.getByRole('link', { name: 'Nhật ký hệ thống' }).click();
     await expect(page).toHaveURL(/\/admin\/audit-logs/);
-    await expect(page.getByText('ORG_CREATE').first()).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Tạo đơn vị' }).first()).toBeVisible();
     await page.getByRole('button', { name: 'Xem' }).first().click();
-    await expect(page.getByText('Sau thay đổi (After)')).toBeVisible();
+    await expect(page.getByText('Sau thay đổi')).toBeVisible();
 
     if (SCREENSHOT_DIR) {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/phase3-audit-1440.png`, fullPage: true });
@@ -90,6 +90,18 @@ test.describe('Phase 3 E2E — Identity, RBAC, Organization & Audit (Live Docker
     await page.getByLabel('Tài khoản hoặc email').fill(studentUser);
     await page.getByLabel('Mật khẩu').fill('Student@123');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
+
+    // The issued password has to be replaced before any page opens
+    await expect(page).toHaveURL(/\/change-password/);
+    await page.goto(`${BASE_URL}/student/sessions`, { waitUntil: 'networkidle' });
+    await expect(page.getByRole('heading', { name: 'Đặt mật khẩu mới' })).toBeVisible();
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/phase3-first-password-1440.png`, fullPage: true });
+    }
+    await page.getByLabel('Mật khẩu hiện tại').fill('Student@123');
+    await page.locator('#cp-new').fill('Rieng@123456');
+    await page.getByLabel('Xác nhận mật khẩu mới').fill('Rieng@123456');
+    await page.getByRole('button', { name: 'Cập nhật mật khẩu' }).click();
     await expect(page).toHaveURL(/\/student\/sessions|\/account/);
 
     await page.goto(`${BASE_URL}/admin/users`, { waitUntil: 'networkidle' });

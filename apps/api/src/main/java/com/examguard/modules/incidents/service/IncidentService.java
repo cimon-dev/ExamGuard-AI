@@ -3,6 +3,7 @@ package com.examguard.modules.incidents.service;
 import com.examguard.common.dto.PageResponse;
 import com.examguard.common.error.AppException;
 import com.examguard.common.error.ErrorCode;
+import com.examguard.modules.attempts.repository.ExamAttemptRepository;
 import com.examguard.modules.audit.service.AuditService;
 import com.examguard.modules.incidents.dto.IncidentDtos.*;
 import com.examguard.modules.incidents.entity.*;
@@ -54,6 +55,7 @@ public class IncidentService {
     private final IncidentActionRepository actionRepository;
     private final RecoveryActionRepository recoveryActionRepository;
     private final ExamSessionRepository sessionRepository;
+    private final ExamAttemptRepository attemptRepository;
     private final ExamSessionProctorRepository sessionProctorRepository;
     private final UserRepository userRepository;
     private final EvidenceService evidenceService;
@@ -69,6 +71,7 @@ public class IncidentService {
             IncidentActionRepository actionRepository,
             RecoveryActionRepository recoveryActionRepository,
             ExamSessionRepository sessionRepository,
+            ExamAttemptRepository attemptRepository,
             ExamSessionProctorRepository sessionProctorRepository,
             UserRepository userRepository,
             EvidenceService evidenceService,
@@ -83,6 +86,7 @@ public class IncidentService {
         this.actionRepository = actionRepository;
         this.recoveryActionRepository = recoveryActionRepository;
         this.sessionRepository = sessionRepository;
+        this.attemptRepository = attemptRepository;
         this.sessionProctorRepository = sessionProctorRepository;
         this.userRepository = userRepository;
         this.evidenceService = evidenceService;
@@ -153,6 +157,12 @@ public class IncidentService {
         String sev = req.severity().trim().toUpperCase(Locale.ROOT);
         if (!VALID_SEVERITIES.contains(sev)) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, "Invalid incident severity");
+        }
+        if (req.attemptId() != null && attemptRepository.findById(req.attemptId())
+                .filter(a -> a.getSessionId().equals(req.sessionId()))
+                .filter(a -> req.studentId() == null || a.getStudentId().equals(req.studentId()))
+                .isEmpty()) {
+            throw new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found in this exam session");
         }
         ExamIncidentEntity created = createIncidentInternal(
                 req.sessionId(), req.attemptId(), req.studentId(),
@@ -334,10 +344,10 @@ public class IncidentService {
         recoveryActionRepository.save(rec);
 
         if (incidentId != null) {
+            String reason = details != null ? String.valueOf(details.getOrDefault("reason", "")) : "";
             appendEvent(incidentId, "RECOVERY_" + recoveryType,
-                    "Thực thi khôi phục " + recoveryType + " (" + outcome + ")", null, actorId, now);
-            recordIncidentAction(incidentId, "RECOVERY_" + recoveryType,
-                    details != null ? String.valueOf(details.getOrDefault("reason", "")) : "", actorId, now);
+                    "SUCCESS".equals(outcome) ? reason : ("Không thành công. " + reason).trim(), null, actorId, now);
+            recordIncidentAction(incidentId, "RECOVERY_" + recoveryType, reason, actorId, now);
         }
         return rec;
     }

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ISSUED_PASSWORD, setOwnPassword } from './accounts';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost';
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR;
@@ -51,10 +52,11 @@ test.describe('Phase 8 E2E — Teacher Exam Control Center, Student Realtime Com
         username: teacherUsername,
         email: `${teacherUsername}@examguard.local`,
         fullName: `Giảng viên P8 ${suffix}`,
-        password: pass,
+        password: ISSUED_PASSWORD,
         roleCodes: ['TEACHER'],
       },
     });
+    await setOwnPassword(request, BASE_URL, teacherUsername, pass);
 
     const studentId = ((await (await request.post(`${BASE_URL}/api/v1/users`, {
       headers: auth,
@@ -63,10 +65,11 @@ test.describe('Phase 8 E2E — Teacher Exam Control Center, Student Realtime Com
         email: `${studentUsername}@examguard.local`,
         fullName: `Thí sinh P8 ${suffix}`,
         studentOrStaffCode: `SV8${suffix}`,
-        password: pass,
+        password: ISSUED_PASSWORD,
         roleCodes: ['STUDENT'],
       },
     })).json()) as { id: string }).id;
+    await setOwnPassword(request, BASE_URL, studentUsername, pass);
 
     const teacherLogin = await request.post(`${BASE_URL}/api/v1/auth/login`, {
       data: { username: teacherUsername, password: pass, deviceFingerprint: 'pw-phase8-t' },
@@ -255,7 +258,18 @@ test.describe('Phase 8 E2E — Teacher Exam Control Center, Student Realtime Com
       await expect(teacherPage.getByText('Đã gửi yêu cầu xác thực lại tới thí sinh.')).toBeVisible({ timeout: 10_000 });
 
       await expect(studentPage.getByTestId('reverify-dialog-body')).toBeVisible({ timeout: 10_000 });
-      await studentPage.getByRole('button', { name: 'Đóng tạm' }).click();
+      // Closing the dialog must not make the request disappear: it stays open until a real face check settles it
+      await studentPage.getByRole('dialog').getByRole('button', { name: 'Để sau' }).click();
+      await expect(studentPage.getByTestId('reverify-dialog-body')).toBeHidden();
+      await expect(studentPage.getByTestId('reverify-banner')).toBeVisible();
+
+      // A student without a working camera is checked in person: the proctor closes the request with a reason
+      await teacherPage.getByRole('button', { name: 'Đã kiểm tra trực tiếp' }).click();
+      await teacherPage.getByLabel('Lý do thực hiện').fill('Đã đối chiếu thẻ sinh viên tại phòng thi');
+      await teacherPage.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+      await expect(teacherPage.getByText('Đã xác nhận danh tính của thí sinh.')).toBeVisible({ timeout: 10_000 });
+      await expect(studentPage.getByTestId('reverify-banner')).toBeHidden({ timeout: 10_000 });
+      await expect(teacherPage.getByRole('button', { name: 'Yêu cầu xác thực lại' })).toBeVisible({ timeout: 10_000 });
 
       // Close Drawer on teacher side
       await teacherPage.keyboard.press('Escape');

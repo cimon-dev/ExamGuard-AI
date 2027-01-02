@@ -37,9 +37,9 @@ export function ForgotPasswordPage() {
 
   return (
     <div className="min-h-screen bg-subtle flex items-center justify-center p-4">
-      <div className="w-full max-w-[380px] bg-page border border-line p-6 flex flex-col gap-4">
+      <div className="w-full max-w-[380px] bg-page border border-line p-6 flex flex-col gap-5">
         <div className="border-b border-line pb-3">
-          <h1 className="text-[18px] font-semibold text-ink">Khôi phục mật khẩu</h1>
+          <h1 className="text-[16px] leading-6 font-semibold text-ink">Khôi phục mật khẩu</h1>
         </div>
 
         {sent ? (

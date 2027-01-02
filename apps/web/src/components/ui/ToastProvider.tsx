@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
-import { cn } from '@/lib/cn';
-import type { AlertTone } from './InlineAlert';
+import { AlertIcon, type AlertTone } from './InlineAlert';
 
 export interface ToastItem {
   id: string;
@@ -16,13 +15,6 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-const accentBorder: Record<AlertTone, string> = {
-  info: 'border-l-status-info',
-  success: 'border-l-status-success',
-  warning: 'border-l-status-warning',
-  danger: 'border-l-status-danger',
-};
-
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -36,7 +28,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
       window.setTimeout(() => {
         dismiss(id);
-      }, 4500);
+      }, tone === 'danger' || tone === 'warning' ? 8000 : 4500);
     },
     [dismiss],
   );
@@ -46,18 +38,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-none"
+        // High enough to leave the buttons of a drawer or of the exam page free.
+        className="fixed bottom-[72px] right-4 z-[60] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-none"
       >
         {toasts.map((toast) => (
           <div
             key={toast.id}
             role={toast.tone === 'danger' ? 'alert' : 'status'}
-            className={cn(
-              'pointer-events-auto bg-page border border-line-strong border-l-2 px-3 py-2.5 flex items-start justify-between gap-2 text-[13px] text-ink',
-              accentBorder[toast.tone],
-            )}
+            className="pointer-events-auto bg-page border border-line-strong px-3 py-2.5 flex items-start gap-2.5 text-[13px] text-ink"
           >
-            <span className="min-w-0 break-words">{toast.message}</span>
+            <AlertIcon tone={toast.tone} />
+            <span className="min-w-0 flex-1 break-words">{toast.message}</span>
             <button
               type="button"
               onClick={() => dismiss(toast.id)}

@@ -16,9 +16,23 @@
     padding: 0;
     background-color: var(--bg-page);
     color: var(--text-primary);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: var(--font-sans);
+  }
+
+  /* Giữ 1rem = 16px để khoảng cách Tailwind rơi đúng lưới 4px; cỡ chữ đặt ở body. */
+  html {
+    font-size: 16px;
+  }
+
+  body {
     font-size: 14px;
-    line-height: 1.5;
+    line-height: 20px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    line-height: 24px;
   }
 
   :focus-visible {
@@ -28,5 +42,83 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /* :where keeps this as weak as the two rules below, so focus and error borders survive a hover. */
+  .ui-control:hover:where(:not(:disabled)) {
+    border-color: var(--text-secondary);
+  }
+
+  .ui-control:focus {
+    border-color: var(--accent-primary);
+    outline: 1px solid var(--accent-primary);
+    outline-offset: 0;
+  }
+
+  .ui-control[aria-invalid='true'] {
+    border-color: var(--status-danger);
+    outline-color: var(--status-danger);
+  }
+
+  .ui-select {
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2368707A' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-position: right 12px center;
+    background-repeat: no-repeat;
+    background-size: 16px;
+  }
+
+  .ui-check {
+    appearance: none;
+  }
+
+  .ui-check:checked {
+    background-color: var(--accent-primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3.5'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 12px;
+    border-color: var(--accent-primary);
+  }
+
+  @media (forced-colors: active) {
+    .ui-check {
+      appearance: auto;
+    }
+  }
+
+  .focus-inset:focus-visible,
+  .focus-row:has(:focus-visible) {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: -2px;
+  }
+
+  .focus-row :focus-visible {
+    outline: none;
+  }
+}
+
+@keyframes ui-drawer {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes ui-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-drawer {
+    animation: ui-drawer 160ms ease-out;
+  }
+
+  .ui-dialog {
+    animation: ui-fade 120ms ease-out;
   }
 }

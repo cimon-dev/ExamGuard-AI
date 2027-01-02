@@ -29,6 +29,8 @@ public class MinioStorageService {
                 .endpoint(props.endpoint())
                 .credentials(props.accessKey(), props.secretKey())
                 .build();
+        // Evidence is stored while the student's attempt is locked, so a stuck storage must fail fast.
+        client.setTimeout(3_000, 10_000, 10_000);
     }
 
     public String getAttachmentsBucket() {

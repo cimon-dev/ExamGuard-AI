@@ -43,6 +43,7 @@ public class ExamService {
     private final QuestionVersionRepository questionVersionRepository;
     private final QuestionOptionVersionRepository questionOptionVersionRepository;
     private final QuestionAttachmentRepository questionAttachmentRepository;
+    private final ExamAccessGuard examAccessGuard;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
 
@@ -58,6 +59,7 @@ public class ExamService {
             QuestionVersionRepository questionVersionRepository,
             QuestionOptionVersionRepository questionOptionVersionRepository,
             QuestionAttachmentRepository questionAttachmentRepository,
+            ExamAccessGuard examAccessGuard,
             AuditService auditService,
             ObjectMapper objectMapper
     ) {
@@ -72,6 +74,7 @@ public class ExamService {
         this.questionVersionRepository = questionVersionRepository;
         this.questionOptionVersionRepository = questionOptionVersionRepository;
         this.questionAttachmentRepository = questionAttachmentRepository;
+        this.examAccessGuard = examAccessGuard;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
     }
@@ -165,9 +168,13 @@ public class ExamService {
         int safePage = Math.max(page, 0);
         String cleanStatus = trimToNull(status);
         String cleanQ = trimToNull(q);
+        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
 
         Specification<ExamEntity> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (!actor.hasRole("ADMIN")) {
+                predicates.add(cb.equal(root.get("ownerId"), actor.userId()));
+            }
             if (subjectId != null) {
                 predicates.add(cb.equal(root.get("subjectId"), subjectId));
             }
@@ -193,7 +200,7 @@ public class ExamService {
 
     @Transactional(readOnly = true)
     public ExamDetailResponse getExamDetail(UUID examId, Integer versionNo, String variantCode) {
-        ExamEntity exam = findExamOrThrow(examId);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
         int targetVersionNo = versionNo != null ? versionNo : exam.getCurrentVersionNo();
         ExamVersionEntity ver = examVersionRepository.findByExamIdAndVersionNo(examId, targetVersionNo)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
@@ -262,9 +269,7 @@ public class ExamService {
 
     @Transactional
     public ExamDetailResponse updateExam(UUID examId, UpdateExamRequest req) {
-        ExamEntity exam = findExamOrThrow(examId);
-        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceEditScope(exam, actor);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
 
         ExamVersionEntity currentVer = examVersionRepository.findByExamIdAndVersionNo(examId, exam.getCurrentVersionNo())
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
@@ -318,9 +323,7 @@ public class ExamService {
 
     @Transactional
     public ExamDetailResponse publishExam(UUID examId, PublishExamRequest req) {
-        ExamEntity exam = findExamOrThrow(examId);
-        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceEditScope(exam, actor);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
 
         ExamVersionEntity currentVer = examVersionRepository.findByExamIdAndVersionNo(examId, exam.getCurrentVersionNo())
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
@@ -392,7 +395,7 @@ public class ExamService {
         Instant now = Instant.now();
         currentVer.setStatus("PUBLISHED");
         currentVer.setPublishedAt(now);
-        currentVer.setPublishedBy(actor.userId());
+        currentVer.setPublishedBy(SecurityUtils.requirePrincipal().userId());
         examVersionRepository.save(currentVer);
 
         exam.setStatus("PUBLISHED");
@@ -409,9 +412,7 @@ public class ExamService {
 
     @Transactional
     public ExamDetailResponse createNewVersion(UUID examId, CreateNewVersionRequest req) {
-        ExamEntity exam = findExamOrThrow(examId);
-        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceEditScope(exam, actor);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
 
         ExamVersionEntity latestVer = examVersionRepository.findByExamIdAndVersionNo(examId, exam.getCurrentVersionNo())
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
@@ -504,7 +505,7 @@ public class ExamService {
 
     @Transactional(readOnly = true)
     public VersionCompareResponse compareVersions(UUID examId, int fromVersionNo, int toVersionNo) {
-        findExamOrThrow(examId);
+        findOwnedExamOrThrow(examId);
         ExamVersionEntity fromVer = examVersionRepository.findByExamIdAndVersionNo(examId, fromVersionNo)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Source exam version not found"));
         ExamVersionEntity toVer = examVersionRepository.findByExamIdAndVersionNo(examId, toVersionNo)
@@ -567,7 +568,7 @@ public class ExamService {
 
     @Transactional(readOnly = true)
     public StudentExamPreviewResponse studentPreview(UUID examId, Integer versionNo, String variantCode) {
-        ExamEntity exam = findExamOrThrow(examId);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
         int targetVersionNo = versionNo != null ? versionNo : exam.getCurrentVersionNo();
         ExamVersionEntity ver = examVersionRepository.findByExamIdAndVersionNo(examId, targetVersionNo)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
@@ -610,7 +611,7 @@ public class ExamService {
 
     @Transactional
     public ExamDetailResponse cloneExam(UUID examId, CloneExamRequest req) {
-        ExamEntity src = findExamOrThrow(examId);
+        ExamEntity src = findOwnedExamOrThrow(examId);
         ExamVersionEntity srcVer = examVersionRepository.findByExamIdAndVersionNo(examId, src.getCurrentVersionNo())
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam version not found"));
 
@@ -695,9 +696,7 @@ public class ExamService {
 
     @Transactional
     public ExamSummaryResponse archiveExam(UUID examId, ArchiveExamRequest req) {
-        ExamEntity exam = findExamOrThrow(examId);
-        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceEditScope(exam, actor);
+        ExamEntity exam = findOwnedExamOrThrow(examId);
 
         String beforeStatus = exam.getStatus();
         exam.setStatus("ARCHIVED");
@@ -838,10 +837,10 @@ public class ExamService {
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam not found"));
     }
 
-    private void enforceEditScope(ExamEntity exam, ExamGuardPrincipal actor) {
-        if (!actor.hasRole("ADMIN") && !exam.getOwnerId().equals(actor.userId())) {
-            throw new AppException(ErrorCode.ACCESS_DENIED, "Only exam owner or ADMIN can modify this exam");
-        }
+    private ExamEntity findOwnedExamOrThrow(UUID id) {
+        ExamEntity exam = findExamOrThrow(id);
+        examAccessGuard.enforceOwner(SecurityUtils.requirePrincipal(), exam);
+        return exam;
     }
 
     private UUID resolvePolicyId(UUID requestedId) {

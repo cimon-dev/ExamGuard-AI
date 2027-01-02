@@ -21,6 +21,7 @@ import {
   LoadingState,
   OfflineBanner,
   PermissionDeniedState,
+  Radio,
   Select,
   StatusTag,
   Switch,
@@ -255,7 +256,7 @@ export function UiPreviewPage() {
                     key={opt}
                     className="border border-line px-3 py-2.5 flex items-center gap-3 hover:bg-subtle cursor-pointer"
                   >
-                    <input type="radio" name="q1" defaultChecked={i === 0} className="accent-primary" />
+                    <Radio name="q1" defaultChecked={i === 0} />
                     <span>{opt}</span>
                   </label>
                 ),

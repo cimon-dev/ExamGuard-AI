@@ -21,6 +21,7 @@ import com.examguard.modules.sessions.entity.ExamSessionStudentEntity;
 import com.examguard.modules.sessions.repository.ExamSessionPolicyVersionRepository;
 import com.examguard.modules.sessions.repository.ExamSessionRepository;
 import com.examguard.modules.sessions.repository.ExamSessionStudentRepository;
+import com.examguard.modules.sessions.service.SessionAccessGuard;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -29,21 +30,30 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 @Service
 public class AttemptCommandService {
 
     private static final Logger log = LoggerFactory.getLogger(AttemptCommandService.class);
 
-    private static final Set<String> ACTIVE_STATES = Set.of(
+    public static final Set<String> ACTIVE_STATES = Set.of(
             "NOT_STARTED", "AUTHENTICATING", "READY", "IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING", "REQUIRES_REVIEW"
     );
+
+    /** States in which the student has started and not yet finished the exam. */
+    public static final Set<String> IN_EXAM_STATES = Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING");
+
+    /** In-exam states whose clock is running. */
+    private static final Set<String> RUNNING_STATES = Set.of("IN_PROGRESS", "INTERRUPTED", "RECONNECTING");
 
     // Master Spec v2 §7 — Strict 13-state transition matrix
     private static final Map<String, Set<String>> ALLOWED_TRANSITIONS = Map.ofEntries(
@@ -74,10 +84,12 @@ public class AttemptCommandService {
     private final ExamVersionQuestionRepository evqRepository;
     private final ExamQuestionOptionRepository eqoRepository;
     private final QuestionAttachmentRepository attachmentRepository;
+    private final SessionAccessGuard sessionAccessGuard;
     private final ScoringService scoringService;
     private final AuditService auditService;
     private final IncidentService incidentService;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate txTemplate;
 
     public AttemptCommandService(
             ExamAttemptRepository attemptRepository,
@@ -92,10 +104,12 @@ public class AttemptCommandService {
             ExamVersionQuestionRepository evqRepository,
             ExamQuestionOptionRepository eqoRepository,
             QuestionAttachmentRepository attachmentRepository,
+            SessionAccessGuard sessionAccessGuard,
             ScoringService scoringService,
             AuditService auditService,
             IncidentService incidentService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            PlatformTransactionManager txManager
     ) {
         this.attemptRepository = attemptRepository;
         this.attemptQuestionRepository = attemptQuestionRepository;
@@ -109,10 +123,12 @@ public class AttemptCommandService {
         this.evqRepository = evqRepository;
         this.eqoRepository = eqoRepository;
         this.attachmentRepository = attachmentRepository;
+        this.sessionAccessGuard = sessionAccessGuard;
         this.scoringService = scoringService;
         this.auditService = auditService;
         this.incidentService = incidentService;
         this.objectMapper = objectMapper;
+        this.txTemplate = new TransactionTemplate(txManager);
     }
 
     public static void assertValidTransition(String fromStatus, String toStatus) {
@@ -130,15 +146,17 @@ public class AttemptCommandService {
     @Transactional
     public AttemptStateResponse enterSession(UUID sessionId, EnterSessionRequest req, String clientIp) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
+        attemptRepository.lockEntry(sessionId, actor.userId());
         ExamSessionEntity session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Exam session not found"));
 
-        ExamSessionStudentEntity enrollment = sessionStudentRepository.findBySessionIdAndStudentId(sessionId, actor.userId())
-                .filter(e -> !"REMOVED".equals(e.getAccessStatus()))
-                .orElseThrow(() -> new AppException(ErrorCode.STUDENT_NOT_IN_SESSION, "Student is not enrolled in this session"));
+        ExamSessionStudentEntity enrollment = requireActiveEnrollment(sessionId, actor.userId());
 
         if (!Set.of("READY", "LIVE", "PAUSED").contains(session.getStatus())) {
             throw new AppException(ErrorCode.SESSION_NOT_OPEN, "Exam session is not open for check-in");
+        }
+        if (Instant.now().isBefore(session.getCheckinOpenAt())) {
+            throw new AppException(ErrorCode.SESSION_CHECKIN_NOT_OPEN, "Check-in window has not opened yet");
         }
 
         List<ExamAttemptEntity> existingAttempts = attemptRepository
@@ -166,14 +184,12 @@ public class AttemptCommandService {
             }
             duplicateDevice = registerDeviceSession(attempt, actor.userId(), req, clientIp, now);
         } else {
-            // Check attempt limit (excluding RESET attempts that were explicitly replaced)
-            long countedAttempts = existingAttempts.stream()
-                    .filter(a -> !"RESET".equals(a.getStatus()))
-                    .count();
-            int allowedAttempts = "RETAKE_GRANTED".equals(enrollment.getAccessStatus())
-                    ? Math.max(session.getMaxAttempts(), existingAttempts.size() + 1)
-                    : session.getMaxAttempts();
-            if (countedAttempts >= allowedAttempts) {
+            if (now.isAfter(session.getEndsAt())) {
+                throw new AppException(ErrorCode.SESSION_NOT_OPEN, "Exam session time is over");
+            }
+            // A granted retake pays for exactly one attempt beyond the limit.
+            if (CountedAttempts.used(existingAttempts) >= session.getMaxAttempts()
+                    && sessionStudentRepository.consumeRetake(enrollment.getId()) == 0) {
                 throw new AppException(ErrorCode.ATTEMPT_ALREADY_SUBMITTED, "No remaining exam attempts");
             }
 
@@ -275,6 +291,7 @@ public class AttemptCommandService {
     public AttemptStateResponse approveCheckInManually(UUID attemptId, String reason) {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        sessionAccessGuard.enforceView(SecurityUtils.requirePrincipal(), attempt.getSessionId());
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         Instant now = Instant.now();
         String prev = attempt.getStatus();
@@ -300,7 +317,11 @@ public class AttemptCommandService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceOwner(attempt, actor);
+        enforceSessionAccess(attempt);
 
+        if (!sessionRepository.tryShareStatus(attempt.getSessionId().toString())) {
+            throw new AppException(ErrorCode.SESSION_NOT_OPEN, "Exam session status is being changed");
+        }
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         if (!"LIVE".equals(session.getStatus())) {
             throw new AppException(ErrorCode.SESSION_NOT_OPEN, "Exam session is not live");
@@ -313,9 +334,10 @@ public class AttemptCommandService {
 
         boolean duplicateDevice = false;
         if ("READY".equals(attempt.getStatus())) {
-            ExamSessionStudentEntity enrollment = sessionStudentRepository
-                    .findBySessionIdAndStudentId(session.getId(), actor.userId())
-                    .orElseThrow(() -> new AppException(ErrorCode.STUDENT_NOT_IN_SESSION, "Student not enrolled"));
+            if (now.isBefore(session.getStartsAt())) {
+                throw new AppException(ErrorCode.SESSION_NOT_STARTED, "Exam session start time has not been reached");
+            }
+            ExamSessionStudentEntity enrollment = requireActiveEnrollment(session.getId(), actor.userId());
 
             Instant computedDeadline = now.plusSeconds(session.getDurationMinutes() * 60L);
             Instant effectiveDeadline = computedDeadline.isBefore(session.getEndsAt()) ? computedDeadline : session.getEndsAt();
@@ -357,6 +379,7 @@ public class AttemptCommandService {
     public AttemptWorkspaceResponse getWorkspace(UUID attemptId) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = findAttemptForOwner(attemptId, actor);
+        enforceSessionAccess(attempt);
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         return buildWorkspaceResponse(attempt, session, Instant.now(), false);
     }
@@ -371,6 +394,7 @@ public class AttemptCommandService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceOwner(attempt, actor);
+        enforceSessionAccess(attempt);
 
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         Instant now = Instant.now();
@@ -387,7 +411,9 @@ public class AttemptCommandService {
                 attempt.getStatus(),
                 now,
                 attempt.getDeadlineAt(),
-                computeRemainingSeconds(attempt, now)
+                computeRemainingSeconds(attempt, now),
+                attempt.getReverifyRequestedAt(),
+                attempt.getReverifyReason()
         );
     }
 
@@ -398,7 +424,8 @@ public class AttemptCommandService {
     @Transactional
     public SaveAnswerResponse saveAnswer(UUID attemptId, SaveAnswerRequest req) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        ExamAttemptEntity attempt = findAttemptForOwner(attemptId, actor);
+        ExamAttemptEntity attempt = lockAttemptForOwner(attemptId, actor);
+        enforceSessionAccess(attempt);
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         return processSingleAnswerSave(attempt, session, req, Instant.now());
     }
@@ -406,7 +433,8 @@ public class AttemptCommandService {
     @Transactional
     public SyncAnswersResponse syncPendingAnswers(UUID attemptId, SyncAnswersRequest req) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        ExamAttemptEntity attempt = findAttemptForOwner(attemptId, actor);
+        ExamAttemptEntity attempt = lockAttemptForOwner(attemptId, actor);
+        enforceSessionAccess(attempt);
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         Instant now = Instant.now();
 
@@ -441,7 +469,7 @@ public class AttemptCommandService {
                             attempt.getSessionId(), attempt.getId(), attempt.getStudentId(),
                             "ANSWER_SYNC_CONFLICT", "MEDIUM",
                             "Xung đột đồng bộ đáp án khi kết nối lại",
-                            "Phiên bản đáp án từ máy thí sinh lệch so với máy chủ (question=" + op.examVersionQuestionId() + ").",
+                            "Đáp án trên máy thí sinh cũ hơn bản đã lưu trên máy chủ. Hệ thống giữ bản trên máy chủ.",
                             actor.userId()
                     );
                 } else {
@@ -457,6 +485,7 @@ public class AttemptCommandService {
     public void markQuestionForReview(UUID attemptId, UUID examVersionQuestionId, boolean marked) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = findAttemptForOwner(attemptId, actor);
+        enforceSessionAccess(attempt);
         ensureEditable(attempt, findSessionOrThrow(attempt.getSessionId()), Instant.now());
 
         AttemptQuestionEntity aq = attemptQuestionRepository
@@ -489,6 +518,11 @@ public class AttemptCommandService {
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceOwner(attempt, actor);
 
+        // Coming back depends on whether the session is paused, so not while that is being decided.
+        if (Set.of("INTERRUPTED", "RECONNECTING").contains(attempt.getStatus())
+                && !sessionRepository.tryShareStatus(attempt.getSessionId().toString())) {
+            throw new AppException(ErrorCode.CONFLICT_CONCURRENT_UPDATE, "Exam session status is being changed");
+        }
         ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
         Instant now = Instant.now();
 
@@ -498,16 +532,23 @@ public class AttemptCommandService {
         if ("SUBMITTED".equals(attempt.getStatus()) || "AUTO_SUBMITTED".equals(attempt.getStatus())) {
             throw new AppException(ErrorCode.ATTEMPT_ALREADY_SUBMITTED, "Attempt already submitted");
         }
-        if (isPastGraceDeadline(attempt, session, now)) {
+        if (!"RESET".equals(attempt.getStatus()) && isPastGraceDeadline(attempt, session, now)) {
             executeAutoSubmitLocked(attempt, session, now, "AUTO_TIMEOUT", null);
             throw new AppException(ErrorCode.ATTEMPT_TIME_EXPIRED, "Attempt deadline expired");
         }
+        enforceSessionAccess(attempt);
 
         if ("INTERRUPTED".equals(attempt.getStatus())) {
             transition(attempt, "RECONNECTING", now);
+        }
+        if ("RECONNECTING".equals(attempt.getStatus())) {
             transition(attempt, "IN_PROGRESS", now);
-        } else if ("RECONNECTING".equals(attempt.getStatus())) {
-            transition(attempt, "IN_PROGRESS", now);
+            if ("PAUSED".equals(session.getStatus())) {
+                // They were offline when the session was paused. Someone still working was let continue by staff.
+                transition(attempt, "PAUSED", now);
+                attempt.setPausedAt(now);
+                attempt.setPausedWithSession(true);
+            }
         }
 
         attempt.setLastHeartbeatAt(now);
@@ -530,9 +571,9 @@ public class AttemptCommandService {
 
         // Idempotent double-submit: return existing receipt cleanly!
         if ("SUBMITTED".equals(attempt.getStatus()) || "AUTO_SUBMITTED".equals(attempt.getStatus())) {
-            scoringService.scoreAttempt(attempt);
             return scoringService.getAttemptReceipt(attemptId);
         }
+        enforceSessionAccess(attempt);
         if ("VOIDED".equals(attempt.getStatus())) {
             throw new AppException(ErrorCode.ATTEMPT_VOIDED, "Attempt has been voided");
         }
@@ -558,59 +599,77 @@ public class AttemptCommandService {
     }
 
     /**
-     * Called by AutoSubmitScheduler (with FOR UPDATE SKIP LOCKED) or on session close.
+     * Called by AutoSubmitScheduler. Every attempt is submitted in its own transaction, so one that
+     * fails is retried on the next run without holding back the others.
      */
-    @Transactional
     public int processExpiredAttempts() {
-        Instant now = Instant.now();
-        List<ExamAttemptEntity> expired = attemptRepository.findExpiredForAutoSubmit(now);
         int count = 0;
-        for (ExamAttemptEntity attempt : expired) {
-            ExamSessionEntity session = sessionRepository.findById(attempt.getSessionId()).orElse(null);
-            if (session == null) continue;
-            executeAutoSubmitLocked(attempt, session, now, "AUTO_TIMEOUT", null);
-            count++;
+        for (UUID attemptId : attemptRepository.findExpiredIdsForAutoSubmit(Instant.now())) {
+            try {
+                if (Boolean.TRUE.equals(txTemplate.execute(tx -> autoSubmitIfExpired(attemptId)))) {
+                    count++;
+                }
+            } catch (RuntimeException ex) {
+                log.error("Auto-submit failed [attemptId={}]: {}", attemptId, ex.getMessage());
+            }
         }
         return count;
+    }
+
+    private boolean autoSubmitIfExpired(UUID attemptId) {
+        Instant now = Instant.now();
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId).orElse(null);
+        // Submitted, paused or extended while we were waiting for the row.
+        if (attempt == null || !RUNNING_STATES.contains(attempt.getStatus())) {
+            return false;
+        }
+        ExamSessionEntity session = findSessionOrThrow(attempt.getSessionId());
+        if (!isPastGraceDeadline(attempt, session, now)) {
+            return false;
+        }
+        executeAutoSubmitLocked(attempt, session, now, "AUTO_TIMEOUT", null);
+        return true;
     }
 
     @Transactional
     public void autoSubmitForSessionClose(ExamSessionEntity session, UUID actorId) {
         Instant now = Instant.now();
-        List<ExamAttemptEntity> active = attemptRepository.findBySessionIdAndStatusIn(
-                session.getId(), List.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING")
-        );
-        for (ExamAttemptEntity att : active) {
-            ExamAttemptEntity locked = attemptRepository.findByIdForUpdate(att.getId()).orElse(null);
-            if (locked != null && Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING").contains(locked.getStatus())) {
-                executeAutoSubmitLocked(locked, session, now, "AUTO_TIMEOUT", actorId);
-            }
-        }
-        List<ExamAttemptEntity> unstarted = attemptRepository.findBySessionIdAndStatusIn(
-                session.getId(), List.of("NOT_STARTED", "AUTHENTICATING", "READY")
-        );
-        for (ExamAttemptEntity att : unstarted) {
+        // Not started first: whoever starts just before their row is reached is then collected with the running ones.
+        forEachLocked(session.getId(), Set.of("NOT_STARTED", "AUTHENTICATING", "READY"), att -> {
             transition(att, "EXPIRED", now);
             attemptRepository.save(att);
+        });
+        forEachLocked(session.getId(), Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING"),
+                att -> executeAutoSubmitLocked(att, session, now, "AUTO_TIMEOUT", actorId));
+    }
+
+    /** Locks the attempts in a fixed order and skips those that left the given states while we waited. */
+    private void forEachLocked(UUID sessionId, Set<String> states, Consumer<ExamAttemptEntity> action) {
+        for (UUID id : attemptRepository.findIdsBySessionIdAndStatusIn(sessionId, states)) {
+            attemptRepository.findByIdForUpdate(id)
+                    .filter(att -> states.contains(att.getStatus()))
+                    .ifPresent(action);
         }
     }
 
     @Transactional
     public void pauseAllRunningForSession(UUID sessionId) {
         Instant now = Instant.now();
-        List<ExamAttemptEntity> running = attemptRepository.findBySessionIdAndStatusIn(sessionId, List.of("IN_PROGRESS"));
-        for (ExamAttemptEntity att : running) {
+        forEachLocked(sessionId, Set.of("IN_PROGRESS"), att -> {
             transition(att, "PAUSED", now);
             att.setPausedAt(now);
+            att.setPausedWithSession(true);
             attemptRepository.save(att);
-        }
+        });
     }
 
     @Transactional
     public void resumeAllPausedForSession(UUID sessionId) {
         Instant now = Instant.now();
-        List<ExamAttemptEntity> paused = attemptRepository.findBySessionIdAndStatusIn(sessionId, List.of("PAUSED"));
-        for (ExamAttemptEntity att : paused) {
+        forEachLocked(sessionId, Set.of("PAUSED"), att -> {
+            if (!att.isPausedWithSession()) {
+                return; // Paused on their own: only a resume of that student ends it.
+            }
             int pauseSecs = att.getPausedAt() != null
                     ? (int) Math.max(0, Duration.between(att.getPausedAt(), now).getSeconds())
                     : 0;
@@ -620,8 +679,9 @@ public class AttemptCommandService {
                 att.setDeadlineAt(att.getDeadlineAt().plusSeconds(pauseSecs));
             }
             att.setPausedAt(null);
+            att.setPausedWithSession(false);
             attemptRepository.save(att);
-        }
+        });
     }
 
     // =========================================================================
@@ -755,8 +815,9 @@ public class AttemptCommandService {
 
     private boolean isPastGraceDeadline(ExamAttemptEntity attempt, ExamSessionEntity session, Instant now) {
         if (attempt.getDeadlineAt() == null) return false;
-        Instant hardLimit = attempt.getDeadlineAt().plusSeconds(session.getGracePeriodSeconds());
-        return now.isAfter(hardLimit);
+        // The clock stands still while paused; the deadline itself is only moved on resume.
+        Instant clock = "PAUSED".equals(attempt.getStatus()) && attempt.getPausedAt() != null ? attempt.getPausedAt() : now;
+        return clock.isAfter(attempt.getDeadlineAt().plusSeconds(session.getGracePeriodSeconds()));
     }
 
     private long computeRemainingSeconds(ExamAttemptEntity attempt, Instant now) {
@@ -839,7 +900,7 @@ public class AttemptCommandService {
                     attempt.getSessionId(), attempt.getId(), userId,
                     "DUPLICATE_DEVICE_SESSION", "HIGH",
                     "Phát hiện đăng nhập bài thi trên thiết bị khác",
-                    "Thí sinh kết nối cùng lượt thi từ fingerprint mới; phiên thiết bị trước đó đã tự ngắt.",
+                    "Thí sinh mở cùng lượt thi trên một thiết bị khác; thiết bị trước đó đã tự ngắt.",
                     userId
             );
         }
@@ -980,7 +1041,10 @@ public class AttemptCommandService {
                 attempt.getStartedAt(),
                 attempt.getDeadlineAt(),
                 computeRemainingSeconds(attempt, now),
-                duplicateDevice
+                duplicateDevice,
+                session.getStartsAt(),
+                attempt.getReverifyRequestedAt(),
+                attempt.getReverifyReason()
         );
     }
 
@@ -997,10 +1061,38 @@ public class AttemptCommandService {
         return attempt;
     }
 
+    /** Answers and submission take turns on the attempt, so nothing is reported as saved after the paper was graded. */
+    private ExamAttemptEntity lockAttemptForOwner(UUID attemptId, ExamGuardPrincipal actor) {
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        enforceOwner(attempt, actor);
+        return attempt;
+    }
+
     private void enforceOwner(ExamAttemptEntity attempt, ExamGuardPrincipal actor) {
         if (!attempt.getStudentId().equals(actor.userId())) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Cannot access another student's exam attempt");
         }
+    }
+
+    /**
+     * A removed or locked student must not keep working on an unfinished attempt.
+     * Finished attempts stay reachable so the student can still open the receipt.
+     */
+    private void enforceSessionAccess(ExamAttemptEntity attempt) {
+        if (ACTIVE_STATES.contains(attempt.getStatus())) {
+            requireActiveEnrollment(attempt.getSessionId(), attempt.getStudentId());
+        }
+    }
+
+    private ExamSessionStudentEntity requireActiveEnrollment(UUID sessionId, UUID studentId) {
+        ExamSessionStudentEntity enrollment = sessionStudentRepository.findBySessionIdAndStudentId(sessionId, studentId)
+                .filter(e -> !"REMOVED".equals(e.getAccessStatus()))
+                .orElseThrow(() -> new AppException(ErrorCode.STUDENT_NOT_IN_SESSION, "Student is not enrolled in this session"));
+        if ("LOCKED".equals(enrollment.getAccessStatus())) {
+            throw new AppException(ErrorCode.SESSION_ACCESS_LOCKED, "Student access to this session is locked");
+        }
+        return enrollment;
     }
 
     private ExamSessionEntity findSessionOrThrow(UUID sessionId) {

@@ -5,6 +5,7 @@ import com.examguard.common.error.ErrorCode;
 import com.examguard.common.storage.MinioStorageService;
 import com.examguard.modules.attempts.entity.ExamAttemptEntity;
 import com.examguard.modules.attempts.repository.ExamAttemptRepository;
+import com.examguard.modules.attempts.service.CountedAttempts;
 import com.examguard.modules.audit.entity.AuditLogEntity;
 import com.examguard.modules.audit.repository.AuditLogRepository;
 import com.examguard.modules.audit.service.AuditService;
@@ -35,30 +36,41 @@ import com.examguard.modules.scoring.repository.ExamResultRepository;
 import com.examguard.modules.sessions.entity.ExamSessionEntity;
 import com.examguard.modules.sessions.repository.ExamSessionRepository;
 import com.examguard.modules.sessions.repository.ExamSessionStudentRepository;
+import com.examguard.modules.sessions.service.SessionAccessGuard;
+import com.examguard.modules.users.entity.UserEntity;
+import com.examguard.modules.users.repository.UserRepository;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.poi.ss.usermodel.*;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.UnaryOperator;
 
 @Service
 public class ReportAnalyticsService {
 
-    private static final Set<String> VALID_TYPES = Set.of("EXAM_RESULTS", "PROCTORING_SUMMARY", "RECOVERY_REPORT", "AUDIT_EXPORT");
+    private static final Map<String, String> REPORT_NAMES = Map.of(
+            "EXAM_RESULTS", "kết quả thi",
+            "PROCTORING_SUMMARY", "tổng hợp giám sát",
+            "RECOVERY_REPORT", "sự cố và khôi phục",
+            "AUDIT_EXPORT", "nhật ký hệ thống");
+    private static final Set<String> VALID_TYPES = REPORT_NAMES.keySet();
     private static final Set<String> VALID_FORMATS = Set.of("CSV", "XLSX", "PDF");
+    private static final int MAX_AUDIT_ROWS = 200;
+    private static final DateTimeFormatter DATE_TIME =
+            DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final ExamSessionRepository sessionRepository;
     private final ExamSessionStudentRepository sessionStudentRepository;
@@ -75,7 +87,9 @@ public class ReportAnalyticsService {
     private final AttemptInterventionRepository interventionRepository;
     private final AuditLogRepository auditLogRepository;
     private final ReportExportRepository reportExportRepository;
+    private final UserRepository userRepository;
     private final EvidenceService evidenceService;
+    private final SessionAccessGuard sessionAccessGuard;
     private final MinioStorageService storageService;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
@@ -96,7 +110,9 @@ public class ReportAnalyticsService {
             AttemptInterventionRepository interventionRepository,
             AuditLogRepository auditLogRepository,
             ReportExportRepository reportExportRepository,
+            UserRepository userRepository,
             EvidenceService evidenceService,
+            SessionAccessGuard sessionAccessGuard,
             MinioStorageService storageService,
             AuditService auditService,
             ObjectMapper objectMapper
@@ -116,7 +132,9 @@ public class ReportAnalyticsService {
         this.interventionRepository = interventionRepository;
         this.auditLogRepository = auditLogRepository;
         this.reportExportRepository = reportExportRepository;
+        this.userRepository = userRepository;
         this.evidenceService = evidenceService;
+        this.sessionAccessGuard = sessionAccessGuard;
         this.storageService = storageService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
@@ -130,29 +148,23 @@ public class ReportAnalyticsService {
     public ExamAnalyticsReport getExamAnalytics(UUID sessionId) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamSessionEntity session = findSessionWithScope(sessionId, actor);
-
-        int registered = (int) sessionStudentRepository.findBySessionIdOrderByAssignedAtAsc(sessionId).stream()
-                .filter(s -> !"REMOVED".equals(s.getAccessStatus()))
-                .count();
+        // Scores and the answer key per question: same audience as the results themselves.
+        sessionAccessGuard.enforceManage(actor, sessionId);
 
         List<ExamAttemptEntity> attempts = attemptRepository.findBySessionIdOrderByCreatedAtDesc(sessionId);
-        // Latest non-reset attempt per student
-        Map<UUID, ExamAttemptEntity> latestByStudent = new LinkedHashMap<>();
-        for (ExamAttemptEntity a : attempts) {
-            if ("RESET".equals(a.getStatus())) continue;
-            latestByStudent.putIfAbsent(a.getStudentId(), a);
-        }
+        int registered = roster(sessionId, attempts).size();
+        int attended = attendees(attempts).size();
+        Map<UUID, ExamAttemptEntity> countedByStudent = CountedAttempts.byStudent(attempts);
 
-        int attended = latestByStudent.size();
         int submitted = 0;
         int autoSubmitted = 0;
         long totalDurationSecs = 0;
         int durationSamples = 0;
 
-        for (ExamAttemptEntity a : latestByStudent.values()) {
+        for (ExamAttemptEntity a : countedByStudent.values()) {
             if ("SUBMITTED".equals(a.getStatus())) submitted++;
             else if ("AUTO_SUBMITTED".equals(a.getStatus())) autoSubmitted++;
-            if (a.getStartedAt() != null && a.getSubmittedAt() != null) {
+            if (CountedAttempts.isSubmitted(a) && a.getStartedAt() != null && a.getSubmittedAt() != null) {
                 long secs = Math.max(0L, Duration.between(a.getStartedAt(), a.getSubmittedAt()).getSeconds() - a.getAccumulatedPauseSeconds());
                 totalDurationSecs += secs;
                 durationSamples++;
@@ -162,7 +174,7 @@ public class ReportAnalyticsService {
         double completionRate = registered > 0 ? round2((submitted + autoSubmitted) * 100.0 / registered) : 0.0;
         long avgDuration = durationSamples > 0 ? totalDurationSecs / durationSamples : 0L;
 
-        List<ExamResultEntity> results = resultRepository.findBySessionIdOrderByScoredAtDesc(sessionId);
+        List<ExamResultEntity> results = List.copyOf(countedResults(sessionId, countedByStudent.values()).values());
         List<BigDecimal> scores = results.stream()
                 .map(ExamResultEntity::getFinalScore)
                 .filter(Objects::nonNull)
@@ -212,63 +224,102 @@ public class ReportAnalyticsService {
             distribution.add(new ScoreBucket(bucketLabels[i], bucketCounts[i]));
         }
 
-        // Per-question difficulty & option selection distribution
-        List<ExamVersionQuestionEntity> questions = evqRepository
-                .findByExamVersionIdAndVariantCodeOrderByDisplayOrderAsc(session.getExamVersionId(), "M01");
-        List<UUID> evqIds = questions.stream().map(ExamVersionQuestionEntity::getId).toList();
-        Map<UUID, List<ExamQuestionOptionEntity>> optionsByEvq = new HashMap<>();
-        if (!evqIds.isEmpty()) {
-            for (ExamQuestionOptionEntity opt : eqoRepository.findByExamVersionQuestionIdInOrderByDisplayOrderAsc(evqIds)) {
-                optionsByEvq.computeIfAbsent(opt.getExamVersionQuestionId(), k -> new ArrayList<>()).add(opt);
-            }
-        }
-
-        Map<UUID, Integer> answeredMap = new HashMap<>();
-        Map<UUID, Integer> correctMap = new HashMap<>();
-        Map<UUID, Map<UUID, Integer>> optionCountMap = new HashMap<>();
-
-        for (ExamResultEntity r : results) {
-            for (ExamResultDetailEntity d : resultDetailRepository.findByResultId(r.getId())) {
-                UUID qid = d.getExamVersionQuestionId();
-                List<UUID> selected = parseUuidList(d.getSelectedOptionIdsJson());
-                if (!selected.isEmpty()) {
-                    answeredMap.merge(qid, 1, Integer::sum);
-                }
-                if (d.isCorrect()) {
-                    correctMap.merge(qid, 1, Integer::sum);
-                }
-                Map<UUID, Integer> oCounts = optionCountMap.computeIfAbsent(qid, k -> new HashMap<>());
-                for (UUID oid : selected) {
-                    oCounts.merge(oid, 1, Integer::sum);
-                }
-            }
-        }
-
-        List<QuestionAnalyticsItem> qStats = new ArrayList<>();
-        int totalResults = results.size();
-        for (ExamVersionQuestionEntity q : questions) {
-            int ansCnt = answeredMap.getOrDefault(q.getId(), 0);
-            int corCnt = correctMap.getOrDefault(q.getId(), 0);
-            double diffIdx = totalResults > 0 ? round2((double) corCnt / totalResults) : 0.0;
-            Map<UUID, Integer> oCounts = optionCountMap.getOrDefault(q.getId(), Map.of());
-            List<OptionSelectionStat> optStats = new ArrayList<>();
-            for (ExamQuestionOptionEntity opt : optionsByEvq.getOrDefault(q.getId(), List.of())) {
-                int sel = oCounts.getOrDefault(opt.getId(), 0);
-                double rate = totalResults > 0 ? round2(sel * 100.0 / totalResults) : 0.0;
-                optStats.add(new OptionSelectionStat(opt.getId(), opt.getLabelSnapshot(), opt.isCorrect(), sel, rate));
-            }
-            qStats.add(new QuestionAnalyticsItem(
-                    q.getId(), q.getDisplayOrder(), q.getContentSnapshot(), q.getPoints(),
-                    ansCnt, corCnt, diffIdx, optStats
-            ));
-        }
-
         return new ExamAnalyticsReport(
                 session.getId(), session.getCode(), session.getTitle(), session.getStatus(),
                 registered, attended, submitted, autoSubmitted, completionRate,
                 mean, median, min, max, passCount, failCount, passRate, avgDuration,
-                distribution, qStats
+                distribution, questionStats(session.getExamVersionId(), results)
         );
+    }
+
+    /** A voided attempt still means that the student came, but it counts for nothing else. */
+    private static Set<UUID> attendees(List<ExamAttemptEntity> attempts) {
+        Set<UUID> studentIds = new HashSet<>();
+        attempts.stream().filter(a -> !"RESET".equals(a.getStatus())).forEach(a -> studentIds.add(a.getStudentId()));
+        return studentIds;
+    }
+
+    /** The students of the session. Someone taken off the list after sitting the exam still belongs to it. */
+    private Set<UUID> roster(UUID sessionId, List<ExamAttemptEntity> attempts) {
+        Set<UUID> attendees = attendees(attempts);
+        Set<UUID> studentIds = new LinkedHashSet<>();
+        sessionStudentRepository.findBySessionIdOrderByAssignedAtAsc(sessionId).stream()
+                .filter(s -> !"REMOVED".equals(s.getAccessStatus()) || attendees.contains(s.getStudentId()))
+                .forEach(s -> studentIds.add(s.getStudentId()));
+        return studentIds;
+    }
+
+    /** Results that count, by attempt. A reopened attempt keeps its old result, which is not final any more. */
+    private Map<UUID, ExamResultEntity> countedResults(UUID sessionId, Collection<ExamAttemptEntity> countedAttempts) {
+        Set<UUID> submittedIds = new HashSet<>();
+        countedAttempts.stream().filter(CountedAttempts::isSubmitted).forEach(a -> submittedIds.add(a.getId()));
+        Map<UUID, ExamResultEntity> byAttempt = new LinkedHashMap<>();
+        for (ExamResultEntity result : resultRepository.findBySessionIdOrderByScoredAtDesc(sessionId)) {
+            if (submittedIds.contains(result.getAttemptId())) {
+                byAttempt.put(result.getAttemptId(), result);
+            }
+        }
+        return byAttempt;
+    }
+
+    /** Adds up the answers to a question over all exam variants. Each variant has its own copy of the question. */
+    private List<QuestionAnalyticsItem> questionStats(UUID examVersionId, List<ExamResultEntity> results) {
+        Map<UUID, ExamVersionQuestionEntity> copies = new LinkedHashMap<>();
+        // The copy in the first variant (M01) gives the order and the text to show.
+        Map<UUID, ExamVersionQuestionEntity> shownBySource = new LinkedHashMap<>();
+        for (ExamVersionQuestionEntity copy : evqRepository.findByExamVersionIdOrderByVariantCodeAscDisplayOrderAsc(examVersionId)) {
+            copies.put(copy.getId(), copy);
+            shownBySource.putIfAbsent(copy.getSourceQuestionId(), copy);
+        }
+        if (copies.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, UUID> sourceByOption = new HashMap<>();
+        Map<UUID, List<ExamQuestionOptionEntity>> optionsByCopy = new HashMap<>();
+        for (ExamQuestionOptionEntity option : eqoRepository.findByExamVersionQuestionIdInOrderByDisplayOrderAsc(List.copyOf(copies.keySet()))) {
+            sourceByOption.put(option.getId(), option.getSourceOptionId());
+            optionsByCopy.computeIfAbsent(option.getExamVersionQuestionId(), k -> new ArrayList<>()).add(option);
+        }
+
+        Map<UUID, Integer> asked = new HashMap<>();
+        Map<UUID, Integer> answered = new HashMap<>();
+        Map<UUID, Integer> correct = new HashMap<>();
+        Map<UUID, Integer> selectedBySourceOption = new HashMap<>();
+        for (ExamResultDetailEntity detail : resultDetailRepository.findByResultIdIn(results.stream().map(ExamResultEntity::getId).toList())) {
+            ExamVersionQuestionEntity copy = copies.get(detail.getExamVersionQuestionId());
+            if (copy == null) continue;
+            UUID source = copy.getSourceQuestionId();
+            asked.merge(source, 1, Integer::sum);
+            if (detail.isCorrect()) {
+                correct.merge(source, 1, Integer::sum);
+            }
+            List<UUID> selected = parseUuidList(detail.getSelectedOptionIdsJson());
+            if (!selected.isEmpty()) {
+                answered.merge(source, 1, Integer::sum);
+            }
+            for (UUID optionId : selected) {
+                if (sourceByOption.containsKey(optionId)) {
+                    selectedBySourceOption.merge(sourceByOption.get(optionId), 1, Integer::sum);
+                }
+            }
+        }
+
+        List<QuestionAnalyticsItem> stats = new ArrayList<>();
+        shownBySource.forEach((source, shown) -> {
+            int askedCount = asked.getOrDefault(source, 0);
+            int correctCount = correct.getOrDefault(source, 0);
+            List<OptionSelectionStat> optionStats = new ArrayList<>();
+            for (ExamQuestionOptionEntity option : optionsByCopy.getOrDefault(shown.getId(), List.of())) {
+                int selectedCount = selectedBySourceOption.getOrDefault(option.getSourceOptionId(), 0);
+                double rate = askedCount > 0 ? round2(selectedCount * 100.0 / askedCount) : 0.0;
+                optionStats.add(new OptionSelectionStat(option.getId(), option.getLabelSnapshot(), option.isCorrect(), selectedCount, rate));
+            }
+            stats.add(new QuestionAnalyticsItem(
+                    shown.getId(), shown.getDisplayOrder(), shown.getContentSnapshot(), shown.getPoints(),
+                    answered.getOrDefault(source, 0), correctCount,
+                    askedCount > 0 ? round2((double) correctCount / askedCount) : 0.0, optionStats));
+        });
+        return stats;
     }
 
     // =========================================================================
@@ -465,7 +516,7 @@ public class ReportAnalyticsService {
                     "REPORT_EXPORTED",
                     "REPORT_EXPORT",
                     exportId.toString(),
-                    "Xuất báo cáo " + type + " định dạng " + format,
+                    "Xuất báo cáo " + REPORT_NAMES.get(type) + " (" + format + ")",
                     null,
                     Map.of("reportType", type, "format", format, "sessionId", req.sessionId() != null ? req.sessionId().toString() : "ALL")
             );
@@ -506,125 +557,169 @@ public class ReportAnalyticsService {
         return new DownloadPayload(bytes, mime, filename);
     }
 
-    private ReportPayload buildExportBytes(String type, String format, UUID sessionId) throws Exception {
-        String title;
-        List<String> headers;
-        List<List<String>> rows = new ArrayList<>();
-
-        switch (type) {
-            case "EXAM_RESULTS" -> {
-                ExamAnalyticsReport r = getExamAnalytics(sessionId);
-                title = "Bao cao ket qua ca thi " + r.sessionCode();
-                headers = List.of("Hang muc", "Gia tri", "Chi tiet");
-                rows.add(List.of("Ca thi", r.sessionCode(), r.sessionTitle()));
-                rows.add(List.of("Dang ky / Du thi / Da nop", r.registeredCount() + " / " + r.attendedCount() + " / " + (r.submittedCount() + r.autoSubmittedCount()), "Ty le hoan thanh: " + r.completionRate() + "%"));
-                rows.add(List.of("Diem trung binh / Trung vi", r.meanScore() + " / " + r.medianScore(), "Min: " + r.minScore() + " | Max: " + r.maxScore()));
-                rows.add(List.of("Dat / Khong dat", r.passCount() + " / " + r.failCount(), "Ty le dat: " + r.passRate() + "%"));
-                for (QuestionAnalyticsItem q : r.questionStats()) {
-                    rows.add(List.of("Cau " + q.displayOrder(), "Do kho: " + q.difficultyIndex(), "Dung " + q.correctCount() + " / Tra loi " + q.answeredCount()));
-                }
-            }
-            case "PROCTORING_SUMMARY" -> {
-                ProctoringAnalyticsReport r = getProctoringAnalytics(sessionId);
-                title = "Bao cao giam sat 3 lop - " + r.sessionCode();
-                headers = List.of("Lop du lieu", "Loai", "So luong");
-                rows.add(List.of("1. Raw Events", "TONG", String.valueOf(r.rawEventsTotal())));
-                r.rawEventsByType().forEach((k, v) -> rows.add(List.of("1. Raw Events", k, String.valueOf(v))));
-                rows.add(List.of("2. Proctoring Alerts", "TONG", String.valueOf(r.alertsTotal())));
-                r.alertsByType().forEach((k, v) -> rows.add(List.of("2. Proctoring Alerts", k, String.valueOf(v))));
-                rows.add(List.of("3. Reviewed Incidents", "TONG", String.valueOf(r.reviewedIncidentsTotal())));
-                r.incidentsByStatus().forEach((k, v) -> rows.add(List.of("3. Reviewed Incidents", k, String.valueOf(v))));
-            }
-            case "RECOVERY_REPORT" -> {
-                RecoveryAnalyticsReport r = getRecoveryAnalytics(sessionId);
-                title = "Bao cao su co & khoi phuc - " + r.sessionCode();
-                headers = List.of("Chi so", "Gia tri", "Ghi chu");
-                rows.add(List.of("Tong su co / Dang mo / Da giai quyet", r.totalIncidents() + " / " + r.openIncidents() + " / " + r.resolvedOrClosedIncidents(), "MTTR: " + r.mttrMinutes() + " phut"));
-                rows.add(List.of("Thao tac khoi phuc", r.successfulRecoveryActions() + "/" + r.totalRecoveryActions(), "Ty le thanh cong: " + r.recoverySuccessRate() + "%"));
-                rows.add(List.of("Can thiep (Extend / Resume / Reset / Void)", r.extendCount() + " / " + r.resumeCount() + " / " + r.resetCount() + " / " + r.voidCount(), "Co luu audit"));
-            }
-            case "AUDIT_EXPORT" -> {
-                title = "Nhat ky kiem toan he thong ExamGuard AI";
-                headers = List.of("Thoi gian", "Hanh dong", "Doi tuong", "Vai tro", "Ly do");
-                List<AuditLogEntity> logs = auditLogRepository
-                        .findAll(PageRequest.of(0, 200, Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
-                for (AuditLogEntity l : logs) {
-                    rows.add(List.of(
-                            l.getCreatedAt().toString(),
-                            l.getActionCode(),
-                            l.getEntityType() + ":" + (l.getEntityId() != null ? l.getEntityId() : ""),
-                            l.getActorRole() != null ? l.getActorRole() : "",
-                            l.getReason() != null ? l.getReason() : ""
-                    ));
-                }
-            }
+    private ReportPayload buildExportBytes(String type, String format, UUID sessionId) throws IOException {
+        ReportFile file = switch (type) {
+            case "EXAM_RESULTS" -> examResultsFile(sessionId);
+            case "PROCTORING_SUMMARY" -> proctoringFile(sessionId);
+            case "RECOVERY_REPORT" -> recoveryFile(sessionId);
+            case "AUDIT_EXPORT" -> auditFile();
             default -> throw new AppException(ErrorCode.VALIDATION_FAILED, "Unknown report type");
-        }
-
+        };
         return switch (format) {
-            case "CSV" -> new ReportPayload(renderCsv(headers, rows), "text/csv; charset=UTF-8");
-            case "XLSX" -> new ReportPayload(renderXlsx(title, headers, rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-            case "PDF" -> {
-                List<String> pdfLines = new ArrayList<>();
-                pdfLines.add(String.join(" | ", headers));
-                pdfLines.add("------------------------------------------------------------------------------------");
-                for (List<String> row : rows) {
-                    pdfLines.add(String.join(" | ", row));
-                }
-                yield new ReportPayload(
-                        SimplePdfWriter.renderReport(title, "Generated at " + Instant.now() + " - ExamGuard AI", pdfLines),
-                        "application/pdf"
-                );
-            }
+            case "CSV" -> new ReportPayload(file.toCsv(), "text/csv; charset=UTF-8");
+            case "XLSX" -> new ReportPayload(file.toXlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            case "PDF" -> new ReportPayload(file.toPdf(), "application/pdf");
             default -> throw new AppException(ErrorCode.VALIDATION_FAILED, "Unknown export format");
         };
     }
 
-    private byte[] renderCsv(List<String> headers, List<List<String>> rows) {
-        StringBuilder sb = new StringBuilder("\uFEFF"); // UTF-8 BOM for Excel
-        sb.append(csvLine(headers)).append("\r\n");
-        for (List<String> row : rows) {
-            sb.append(csvLine(row)).append("\r\n");
-        }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    private ReportFile examResultsFile(UUID sessionId) {
+        ExamAnalyticsReport r = getExamAnalytics(sessionId);
+        List<List<Object>> summary = List.of(
+                List.of("Thí sinh trong ca", r.registeredCount()),
+                List.of("Dự thi", r.attendedCount()),
+                List.of("Đã nộp bài", r.submittedCount() + r.autoSubmittedCount()),
+                List.of("Tỷ lệ hoàn thành (%)", r.completionRate()),
+                List.of("Điểm trung bình", r.meanScore()),
+                List.of("Điểm trung vị", r.medianScore()),
+                List.of("Điểm thấp nhất", r.minScore()),
+                List.of("Điểm cao nhất", r.maxScore()),
+                List.of("Đạt", r.passCount()),
+                List.of("Không đạt", r.failCount()),
+                List.of("Tỷ lệ đạt (%)", r.passRate()),
+                List.of("Thời gian làm bài trung bình (phút)", round2(r.avgDurationSeconds() / 60.0)));
+        List<List<Object>> distribution = r.scoreDistribution().stream()
+                .map(b -> List.<Object>of(b.label(), b.count()))
+                .toList();
+        List<List<Object>> questions = r.questionStats().stream()
+                .map(q -> List.<Object>of(q.displayOrder(), q.content(), q.maxPoints(), q.answeredCount(), q.correctCount(), q.difficultyIndex()))
+                .toList();
+        return new ReportFile("Kết quả thi — " + r.sessionTitle(), aboutSession(r.sessionCode()), List.of(
+                new ReportSection("Kết quả từng thí sinh",
+                        List.of("STT", "Mã số", "Họ và tên", "Tài khoản", "Lượt", "Trạng thái", "Điểm", "Thang điểm", "Kết quả", "Nộp lúc"),
+                        studentRows(sessionId)),
+                new ReportSection("Tổng quan", List.of("Mục", "Giá trị"), summary),
+                new ReportSection("Phổ điểm (thang 10)", List.of("Khoảng điểm", "Số bài"), distribution),
+                new ReportSection("Thống kê câu hỏi",
+                        List.of("Câu", "Nội dung", "Điểm", "Trả lời", "Đúng", "Chỉ số độ khó"), questions)));
     }
 
-    private static String csvLine(List<String> cols) {
-        List<String> escaped = new ArrayList<>(cols.size());
-        for (String c : cols) {
-            String safe = c == null ? "" : c.replace("\"", "\"\"");
-            escaped.add("\"" + safe + "\"");
+    /** Everyone on the list of the session, also those who never came, with the attempt that counts. */
+    private List<List<Object>> studentRows(UUID sessionId) {
+        List<ExamAttemptEntity> attempts = attemptRepository.findBySessionIdOrderByCreatedAtDesc(sessionId);
+        Map<UUID, ExamAttemptEntity> shownByStudent = new HashMap<>(CountedAttempts.byStudent(attempts));
+        Map<UUID, ExamResultEntity> results = countedResults(sessionId, shownByStudent.values());
+        for (ExamAttemptEntity attempt : attempts) {
+            if ("VOIDED".equals(attempt.getStatus())) {
+                shownByStudent.putIfAbsent(attempt.getStudentId(), attempt);
+            }
         }
-        return String.join(",", escaped);
+
+        List<UserEntity> students = userRepository.findWithProfileByIdIn(roster(sessionId, attempts)).stream()
+                .sorted(Comparator.comparing(ReportAnalyticsService::codeOf, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(UserEntity::getUsername))
+                .toList();
+
+        List<List<Object>> rows = new ArrayList<>();
+        for (UserEntity student : students) {
+            ExamAttemptEntity attempt = shownByStudent.get(student.getId());
+            ExamResultEntity result = attempt != null ? results.get(attempt.getId()) : null;
+            rows.add(Arrays.asList(
+                    rows.size() + 1,
+                    codeOf(student),
+                    student.getProfile() != null ? student.getProfile().getFullName() : null,
+                    student.getUsername(),
+                    attempt != null ? attempt.getAttemptNo() : null,
+                    ReportLabels.of("attempt", attempt != null ? attempt.getStatus() : "NOT_STARTED"),
+                    result != null ? result.getFinalScore() : null,
+                    result != null ? result.getMaxScore() : null,
+                    result != null ? (result.isPassed() ? "Đạt" : "Không đạt") : null,
+                    attempt != null && attempt.getSubmittedAt() != null ? DATE_TIME.format(attempt.getSubmittedAt()) : null));
+        }
+        return rows;
     }
 
-    private byte[] renderXlsx(String sheetName, List<String> headers, List<List<String>> rows) throws Exception {
-        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            String cleanSheet = sheetName.replaceAll("[\\\\/?*\\[\\]:]", " ");
-            if (cleanSheet.length() > 30) cleanSheet = cleanSheet.substring(0, 30);
-            Sheet sheet = wb.createSheet(cleanSheet);
+    private static String codeOf(UserEntity user) {
+        return user.getProfile() != null ? user.getProfile().getStudentOrStaffCode() : null;
+    }
 
-            Font headerFont = wb.createFont();
-            headerFont.setBold(true);
-            CellStyle headerStyle = wb.createCellStyle();
-            headerStyle.setFont(headerFont);
+    private ReportFile proctoringFile(UUID sessionId) {
+        ProctoringAnalyticsReport r = getProctoringAnalytics(sessionId);
+        LivenessAnalyticsSummary face = r.livenessSummary();
+        return new ReportFile("Tổng hợp giám sát — " + r.sessionTitle(), aboutSession(r.sessionCode()), List.of(
+                countSection("Sự kiện ghi nhận", "Sự kiện", r.rawEventsByType(), r.rawEventsTotal(), code -> ReportLabels.of("event", code)),
+                countSection("Cảnh báo", "Loại cảnh báo", r.alertsByType(), r.alertsTotal(), code -> ReportLabels.of("alert", code)),
+                countSection("Kết quả xem xét cảnh báo", "Trạng thái", r.alertsByStatus(), r.alertsTotal(), code -> ReportLabels.of("alertStatus", code)),
+                countSection("Sự cố theo loại", "Loại sự cố", r.incidentsByType(), r.reviewedIncidentsTotal(), ReportLabels::incidentType),
+                countSection("Sự cố theo trạng thái", "Trạng thái", r.incidentsByStatus(), r.reviewedIncidentsTotal(), code -> ReportLabels.of("incidentStatus", code)),
+                new ReportSection("Xác thực khuôn mặt", List.of("Kết quả", "Số lần"), List.of(
+                        List.of("Đã xác thực", face.verifiedCount()),
+                        List.of("Chưa đạt, phải thử lại", face.retryOrMismatchCount()),
+                        List.of("Chuyển giám thị duyệt", face.manualReviewCount()),
+                        List.of("Dịch vụ gián đoạn", face.serviceUnavailableCount()),
+                        List.of("Tổng", face.totalChecks())))));
+    }
 
-            Row hRow = sheet.createRow(0);
-            for (int c = 0; c < headers.size(); c++) {
-                Cell cell = hRow.createCell(c);
-                cell.setCellValue(headers.get(c));
-                cell.setCellStyle(headerStyle);
-            }
-            for (int r = 0; r < rows.size(); r++) {
-                Row row = sheet.createRow(r + 1);
-                List<String> vals = rows.get(r);
-                for (int c = 0; c < vals.size(); c++) {
-                    row.createCell(c).setCellValue(vals.get(c));
-                }
-            }
-            wb.write(out);
-            return out.toByteArray();
+    private ReportFile recoveryFile(UUID sessionId) {
+        RecoveryAnalyticsReport r = getRecoveryAnalytics(sessionId);
+        List<List<Object>> summary = List.of(
+                List.of("Tổng sự cố", r.totalIncidents()),
+                List.of("Đang mở", r.openIncidents()),
+                List.of("Đã khắc phục hoặc đóng", r.resolvedOrClosedIncidents()),
+                List.of("Thời gian khắc phục trung bình (phút)", r.mttrMinutes()),
+                List.of("Thao tác khôi phục", r.totalRecoveryActions()),
+                List.of("Khôi phục thành công", r.successfulRecoveryActions()),
+                List.of("Tỷ lệ khôi phục thành công (%)", r.recoverySuccessRate()),
+                List.of("Gia hạn giờ", r.extendCount()),
+                List.of("Tiếp tục lượt thi", r.resumeCount()),
+                List.of("Đặt lại lượt thi", r.resetCount()),
+                List.of("Hủy lượt thi", r.voidCount()));
+        return new ReportFile("Sự cố và khôi phục — " + r.sessionTitle(), aboutSession(r.sessionCode()), List.of(
+                new ReportSection("Tổng quan", List.of("Mục", "Giá trị"), summary),
+                countSection("Sự cố theo loại", "Loại sự cố", r.incidentsByType(), r.totalIncidents(), ReportLabels::incidentType),
+                countSection("Khôi phục theo loại", "Thao tác", r.recoveryByType(), r.totalRecoveryActions(), code -> ReportLabels.of("recovery", code))));
+    }
+
+    private ReportFile auditFile() {
+        List<AuditLogEntity> logs = auditLogRepository
+                .findAll(PageRequest.of(0, MAX_AUDIT_ROWS, Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
+        Map<UUID, String> usernames = new HashMap<>();
+        userRepository.findAllById(logs.stream().map(AuditLogEntity::getActorId).filter(Objects::nonNull).distinct().toList())
+                .forEach(user -> usernames.put(user.getId(), user.getUsername()));
+        List<List<Object>> rows = new ArrayList<>();
+        for (AuditLogEntity log : logs) {
+            rows.add(Arrays.asList(
+                    DATE_TIME.format(log.getCreatedAt()),
+                    log.getActorId() != null ? usernames.get(log.getActorId()) : null,
+                    ReportLabels.of("role", log.getActorRole() != null ? log.getActorRole() : "SYSTEM"),
+                    ReportLabels.of("action", log.getActionCode()),
+                    ReportLabels.of("entity", log.getEntityType()),
+                    log.getEntityId(),
+                    log.getReason()));
         }
+        return new ReportFile("Nhật ký hệ thống", List.of(exportedAt()), List.of(new ReportSection(
+                MAX_AUDIT_ROWS + " thao tác gần nhất",
+                List.of("Thời gian", "Tài khoản", "Vai trò", "Hành động", "Đối tượng", "Mã đối tượng", "Lý do"), rows)));
+    }
+
+    /** Several codes can share one name, so their counts are added up. */
+    private static ReportSection countSection(String title, String header, Map<String, Long> counts, long total, UnaryOperator<String> labelOf) {
+        Map<String, Long> byLabel = new LinkedHashMap<>();
+        counts.forEach((code, count) -> byLabel.merge(labelOf.apply(code), count, Long::sum));
+        List<List<Object>> rows = new ArrayList<>();
+        byLabel.forEach((label, count) -> rows.add(List.of(label, count)));
+        if (!rows.isEmpty()) {
+            rows.add(List.of("Tổng", total));
+        }
+        return new ReportSection(title, List.of(header, "Số lượng"), rows);
+    }
+
+    private static List<List<Object>> aboutSession(String sessionCode) {
+        return List.of(List.of("Mã ca thi", sessionCode), exportedAt());
+    }
+
+    private static List<Object> exportedAt() {
+        return List.of("Xuất lúc", DATE_TIME.format(Instant.now()));
     }
 
     private ExamSessionEntity findSessionWithScope(UUID sessionId, ExamGuardPrincipal actor) {

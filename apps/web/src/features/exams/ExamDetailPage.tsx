@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Eye, GitBranch, Lock, Pencil } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Eye, GitBranch, Lock, Pencil } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
   Button,
@@ -16,12 +16,16 @@ import {
   LoadingState,
   Select,
   StatusTag,
+  SummaryStrip,
   Switch,
   Tabs,
   useToast,
 } from '@/components/ui';
+import { AnswerOptions } from '@/features/questions/AnswerOptions';
 import { questionsApi, type QuestionAttachmentView } from '@/features/questions/questions.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime } from '@/lib/format';
+import { labelOf } from '@/lib/labels';
 import { examsApi } from './exams.api';
 
 const VER_STATUS_META: Record<'DRAFT' | 'PUBLISHED' | 'SUPERSEDED', { label: string; tone: 'warning' | 'success' | 'neutral' }> = {
@@ -54,32 +58,79 @@ const META_FIELD_LABELS: Record<string, string> = {
   policyId: 'Chính sách thi',
 };
 
+/** Backend trả giá trị cấu hình dạng thô (true/false, UUID); đổi sang chữ người dùng đọc được. */
+function metaValueText(field: string, value: string, policyNames: ReadonlyMap<string, string>): string {
+  if (field === 'policyId') return value === 'null' ? '—' : (policyNames.get(value) ?? 'Chính sách khác');
+  if (field === 'shuffleQuestions' || field === 'shuffleOptions') return value === 'true' ? 'Có' : 'Không';
+  return value;
+}
+
 function AuthAttachmentThumb({ attachment }: { attachment: QuestionAttachmentView }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loadRound, setLoadRound] = useState(0);
+
   useEffect(() => {
     let active = true;
     let objUrl: string | null = null;
-    void questionsApi.fetchAttachmentBlobUrl(attachment.id).then((u) => {
-      if (active) {
-        objUrl = u;
-        setUrl(u);
-      } else {
-        URL.revokeObjectURL(u);
-      }
-    });
+    questionsApi.fetchAttachmentBlobUrl(attachment.id).then(
+      (u) => {
+        if (active) {
+          objUrl = u;
+          setUrl(u);
+        } else {
+          URL.revokeObjectURL(u);
+        }
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
     return () => {
       active = false;
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
-  }, [attachment.id]);
+  }, [attachment.id, loadRound]);
 
-  if (!url) return null;
-  return <img src={url} alt={attachment.fileName} className="max-h-36 max-w-xs border border-line object-contain" />;
+  const reload = () => {
+    setFailed(false);
+    setUrl(null);
+    setLoadRound((n) => n + 1);
+  };
+
+  if (failed) {
+    return (
+      <InlineAlert
+        tone="warning"
+        message="Không tải được hình ảnh của câu hỏi."
+        className="w-full max-w-md"
+        action={
+          <Button size="row" onClick={reload}>
+            Tải lại
+          </Button>
+        }
+      />
+    );
+  }
+  if (!url) {
+    return (
+      <div className="w-full max-w-xs">
+        <LoadingState message="Đang tải hình ảnh..." />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={attachment.fileName}
+      onError={() => setFailed(true)}
+      className="max-h-36 max-w-xs border border-line object-contain"
+    />
+  );
 }
 
 export function ExamDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -117,7 +168,7 @@ export function ExamDetailPage() {
   const policiesQuery = useQuery({
     queryKey: ['exam-policies'],
     queryFn: () => examsApi.listPolicies(),
-    enabled: editDraftOpen,
+    enabled: editDraftOpen || tab === 'versions',
   });
 
   const studentPreviewQuery = useQuery({
@@ -208,7 +259,7 @@ export function ExamDetailPage() {
 
   if (detailQuery.isLoading) {
     return (
-      <RoleShell pageTitle="Chi tiết đề thi">
+      <RoleShell pageTitle="Chi tiết đề thi" back="/teacher/exams">
         <LoadingState message="Đang tải thông tin đề thi..." />
       </RoleShell>
     );
@@ -216,7 +267,7 @@ export function ExamDetailPage() {
 
   if (detailQuery.error || !detailQuery.data) {
     return (
-      <RoleShell pageTitle="Chi tiết đề thi">
+      <RoleShell pageTitle="Chi tiết đề thi" back="/teacher/exams">
         <ErrorState
           message={detailQuery.error ? extractUserError(detailQuery.error).message : 'Không tìm thấy đề thi.'}
           onRetry={() => void detailQuery.refetch()}
@@ -231,16 +282,15 @@ export function ExamDetailPage() {
   const latestVer = exam.versions[0];
   const canCreateNewVersion = latestVer && latestVer.status !== 'DRAFT';
   const isDraftActive = activeVer.status === 'DRAFT' && activeVer.versionNo === exam.currentVersionNo;
+  const policyNames = new Map((policiesQuery.data ?? []).map((p) => [p.id, p.name]));
+  if (exam.policy) policyNames.set(exam.policy.id, exam.policy.name);
 
   return (
     <RoleShell
       pageTitle={`${exam.code} — ${exam.title}`}
+      back="/teacher/exams"
       pageActions={
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => navigate('/teacher/exams')}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Danh sách</span>
-          </Button>
+        <>
           <Button variant="secondary" size="sm" onClick={() => setStudentPreviewOpen(true)}>
             <Eye className="h-4 w-4" aria-hidden="true" />
             <span>Xem trước thí sinh</span>
@@ -263,56 +313,51 @@ export function ExamDetailPage() {
               <span>Tạo phiên bản mới</span>
             </Button>
           ) : null}
-        </div>
+        </>
       }
     >
-      {/* Compact Metadata & Version/Variant Switcher Bar */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-line bg-page px-4 py-2.5 text-[13px]">
-        <div className="flex flex-wrap items-center gap-4">
-          <StatusTag tone={verMeta.tone} label={verMeta.label} />
-          <span className="tabular-nums text-ink">
-            <strong>{exam.questions.length}</strong> câu hỏi · <strong>{activeVer.totalPoints}</strong> điểm
-          </span>
-          <span className="tabular-nums text-muted">Thời lượng: {activeVer.durationMinutes} phút</span>
-          <span className="tabular-nums text-muted">Điểm đạt: {activeVer.passingScore}</span>
-          {activeVer.publishedAt ? (
-            <span className="text-muted">
-              Phát hành: {new Date(activeVer.publishedAt).toLocaleString('vi-VN')}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Select
-            value={String(activeVer.versionNo)}
-            onChange={(e) => {
-              setSelectedVersionNo(Number(e.target.value));
-              setSelectedVariant('M01');
-            }}
-            aria-label="Chọn phiên bản đề"
-            className="w-48"
-          >
-            {exam.versions.map((v) => (
-              <option key={v.id} value={v.versionNo}>
-                Phiên bản v{v.versionNo} ({VER_STATUS_META[v.status].label})
-              </option>
-            ))}
-          </Select>
-
-          <Select
-            value={selectedVariant}
-            onChange={(e) => setSelectedVariant(e.target.value)}
-            aria-label="Chọn mã đề"
-            className="w-28"
-          >
-            {exam.variants.map((code) => (
-              <option key={code} value={code}>
-                Mã {code}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </div>
+      <SummaryStrip
+        className="mb-2"
+        items={[
+          { label: 'Trạng thái', value: <StatusTag tone={verMeta.tone} label={verMeta.label} className="font-normal" /> },
+          { label: 'Câu hỏi', value: exam.questions.length },
+          { label: 'Tổng điểm', value: activeVer.totalPoints },
+          { label: 'Thời lượng', value: `${activeVer.durationMinutes} phút` },
+          { label: 'Điểm đạt', value: activeVer.passingScore },
+          ...(activeVer.publishedAt ? [{ label: 'Phát hành', value: formatDateTime(activeVer.publishedAt) }] : []),
+        ]}
+        end={
+          <>
+            <Select
+              value={String(activeVer.versionNo)}
+              onChange={(e) => {
+                setSelectedVersionNo(Number(e.target.value));
+                setSelectedVariant('M01');
+              }}
+              aria-label="Chọn phiên bản đề"
+              className="w-60"
+            >
+              {exam.versions.map((v) => (
+                <option key={v.id} value={v.versionNo}>
+                  Phiên bản v{v.versionNo} ({VER_STATUS_META[v.status].label})
+                </option>
+              ))}
+            </Select>
+            <Select
+              value={selectedVariant}
+              onChange={(e) => setSelectedVariant(e.target.value)}
+              aria-label="Chọn mã đề"
+              className="w-28"
+            >
+              {exam.variants.map((code) => (
+                <option key={code} value={code}>
+                  Mã {code}
+                </option>
+              ))}
+            </Select>
+          </>
+        }
+      />
 
       {/* Main Content Tabs */}
       <Tabs
@@ -332,32 +377,25 @@ export function ExamDetailPage() {
               <div className="p-6 text-center text-[13px] text-muted">Đề thi chưa có câu hỏi nào.</div>
             ) : (
               exam.questions.map((q) => (
-                <div key={q.id} className="p-4 space-y-2">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="text-[14px] font-medium text-ink">
-                      Câu {q.displayOrder}. {q.contentSnapshot}
-                    </div>
-                    <span className="shrink-0 tabular-nums text-[12px] text-muted">{q.points} điểm</span>
+                <div key={q.id} className="grid grid-cols-[64px_minmax(0,1fr)_auto] gap-x-3 p-4">
+                  <span className="text-[13px] text-muted tabular-nums">Câu {q.displayOrder}</span>
+                  <div className="max-w-[80ch] space-y-2">
+                    <p className="text-[14px] font-medium text-ink">{q.contentSnapshot}</p>
+                    {q.attachments.length > 0 ? (
+                      <div className="flex flex-wrap gap-2 py-1">
+                        {q.attachments.map((att) => (
+                          <AuthAttachmentThumb key={att.id} attachment={att} />
+                        ))}
+                      </div>
+                    ) : null}
+                    <AnswerOptions
+                      options={q.options.map((opt) => ({ id: opt.id, text: opt.labelSnapshot, correct: opt.correct }))}
+                    />
+                    {q.explanationSnapshot ? (
+                      <p className="text-[12px] leading-4 text-muted">Giải thích: {q.explanationSnapshot}</p>
+                    ) : null}
                   </div>
-                  {q.attachments.length > 0 ? (
-                    <div className="flex flex-wrap gap-2 py-1">
-                      {q.attachments.map((att) => (
-                        <AuthAttachmentThumb key={att.id} attachment={att} />
-                      ))}
-                    </div>
-                  ) : null}
-                  <ul className="space-y-1 pl-4 text-[13px]">
-                    {q.options.map((opt, idx) => (
-                      <li key={opt.id} className={opt.correct ? 'font-medium text-status-success' : 'text-muted'}>
-                        {String.fromCharCode(65 + idx)}. {opt.labelSnapshot} {opt.correct ? '— Đáp án đúng' : ''}
-                      </li>
-                    ))}
-                  </ul>
-                  {q.explanationSnapshot ? (
-                    <div className="border-l-2 border-line pl-3 text-[12px] text-muted">
-                      Giải thích: {q.explanationSnapshot}
-                    </div>
-                  ) : null}
+                  <span className="whitespace-nowrap text-[12px] text-muted tabular-nums">{q.points} điểm</span>
                 </div>
               ))
             )}
@@ -373,14 +411,14 @@ export function ExamDetailPage() {
               <dl className="grid grid-cols-1 divide-y divide-line text-[13px] sm:grid-cols-2 sm:divide-y-0">
                 {[
                   ['Xác thực khuôn mặt trước thi', exam.policy.requireFaceVerification ? 'Bắt buộc' : 'Tắt'],
-                  ['Kiểm tra người thật (Active Liveness)', exam.policy.requireLiveness ? 'Bắt buộc' : 'Tắt'],
+                  ['Kiểm tra người thật', exam.policy.requireLiveness ? 'Bắt buộc' : 'Tắt'],
                   ['Giám sát AI định kỳ', exam.policy.enableContinuousAi ? `Bật (${exam.policy.aiCheckIntervalSeconds}s/lần)` : 'Tắt'],
                   ['Giám sát trình duyệt', exam.policy.enableBrowserMonitoring ? 'Bật' : 'Tắt'],
                   ['Bắt buộc toàn màn hình', exam.policy.requireFullscreen ? 'Có' : 'Không'],
                   ['Cho phép quay lại câu trước', exam.policy.allowBackNavigation ? 'Có' : 'Không'],
                   ['Khôi phục khi mất mạng', exam.policy.allowReconnectResume ? `Cho phép (tối đa ${exam.policy.maxReconnectGraceSeconds}s)` : 'Không'],
                   ['Tự nộp khi hết giờ', exam.policy.autoSubmitOnTimeout ? 'Có' : 'Không'],
-                  ['Chế độ công bố điểm', RELEASE_MODE_LABELS[exam.policy.resultReleaseMode] ?? exam.policy.resultReleaseMode],
+                  ['Chế độ công bố điểm', labelOf(RELEASE_MODE_LABELS, exam.policy.resultReleaseMode)],
                   ['Chụp ảnh bằng chứng khi cảnh báo', exam.policy.captureEvidenceOnAlert ? 'Bật' : 'Tắt'],
                 ].map(([label, val]) => (
                   <div key={label} className="flex items-center justify-between border-b border-line px-4 py-2.5 sm:odd:border-r">
@@ -398,15 +436,15 @@ export function ExamDetailPage() {
         {tab === 'versions' ? (
           <div className="space-y-4">
             {/* Version List */}
-            <div className="border border-line bg-page overflow-x-auto">
+            <div className="border border-line bg-page relative overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead className="border-b border-line bg-subtle text-[12px] text-muted">
                   <tr>
                     <th className="px-4 py-2 font-medium">Phiên bản</th>
                     <th className="px-4 py-2 font-medium">Trạng thái</th>
-                    <th className="px-4 py-2 font-medium">Thời lượng</th>
-                    <th className="px-4 py-2 font-medium">Tổng điểm</th>
-                    <th className="px-4 py-2 font-medium">Số mã đề</th>
+                    <th className="px-4 py-2 text-right font-medium">Thời lượng</th>
+                    <th className="px-4 py-2 text-right font-medium">Tổng điểm</th>
+                    <th className="px-4 py-2 text-right font-medium">Số mã đề</th>
                     <th className="px-4 py-2 font-medium">Thời điểm phát hành</th>
                   </tr>
                 </thead>
@@ -417,12 +455,10 @@ export function ExamDetailPage() {
                       <td className="px-4 py-2.5">
                         <StatusTag tone={VER_STATUS_META[v.status].tone} label={VER_STATUS_META[v.status].label} />
                       </td>
-                      <td className="px-4 py-2.5 tabular-nums">{v.durationMinutes} phút</td>
-                      <td className="px-4 py-2.5 tabular-nums">{v.totalPoints}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{v.variantCount}</td>
-                      <td className="px-4 py-2.5 text-muted">
-                        {v.publishedAt ? new Date(v.publishedAt).toLocaleString('vi-VN') : '—'}
-                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{v.durationMinutes} phút</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{v.totalPoints}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{v.variantCount}</td>
+                      <td className="px-4 py-2.5 text-muted tabular-nums">{formatDateTime(v.publishedAt)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -463,9 +499,7 @@ export function ExamDetailPage() {
 
                 {compareFrom === compareTo ? (
                   <div className="text-[13px] text-muted">Chọn hai phiên bản khác nhau để so sánh.</div>
-                ) : compareQuery.isLoading ? (
-                  <div className="text-[13px] text-muted">Đang đối chiếu phiên bản...</div>
-                ) : compareQuery.data ? (
+                ) : compareQuery.data && !policiesQuery.isLoading ? (
                   <div className="space-y-4">
                     {compareQuery.data.metadataDiffs.length > 0 ? (
                       <div>
@@ -481,9 +515,9 @@ export function ExamDetailPage() {
                           <tbody className="divide-y divide-line">
                             {compareQuery.data.metadataDiffs.map((m) => (
                               <tr key={m.field}>
-                                <td className="px-3 py-1.5 font-medium">{META_FIELD_LABELS[m.field] ?? m.field}</td>
-                                <td className="px-3 py-1.5 text-muted">{m.fromValue}</td>
-                                <td className="px-3 py-1.5 text-ink">{m.toValue}</td>
+                                <td className="px-3 py-1.5 font-medium">{labelOf(META_FIELD_LABELS, m.field)}</td>
+                                <td className="px-3 py-1.5 text-muted">{metaValueText(m.field, m.fromValue, policyNames)}</td>
+                                <td className="px-3 py-1.5 text-ink">{metaValueText(m.field, m.toValue, policyNames)}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -520,7 +554,15 @@ export function ExamDetailPage() {
                       </table>
                     </div>
                   </div>
-                ) : null}
+                ) : compareQuery.isError ? (
+                  <ErrorState
+                    bare
+                    message={extractUserError(compareQuery.error).message}
+                    onRetry={() => void compareQuery.refetch()}
+                  />
+                ) : (
+                  <div className="text-[13px] text-muted">Đang đối chiếu phiên bản...</div>
+                )}
               </div>
             ) : (
               <InlineAlert tone="info" message="Đề thi hiện chỉ có 1 phiên bản. Tạo phiên bản mới để so sánh thay đổi." />
@@ -562,11 +604,12 @@ export function ExamDetailPage() {
             Phiên bản cũ v{exam.currentVersionNo} vẫn được giữ nguyên bất biến. Phiên bản mới sẽ ở trạng thái Nháp để bạn chỉnh sửa.
           </p>
           <label className="flex items-start gap-2.5 cursor-pointer text-[13px] text-ink">
-            <Checkbox checked={refreshFromBank} onChange={(e) => setRefreshFromBank(e.target.checked)} />
+            <Checkbox className="mt-0.5" checked={refreshFromBank} onChange={(e) => setRefreshFromBank(e.target.checked)} />
             <span>Đồng bộ nội dung & đáp án mới nhất từ ngân hàng câu hỏi cho các câu hiện có</span>
           </label>
-          <FormField label="Lý do tạo phiên bản mới">
+          <FormField label="Lý do tạo phiên bản mới" htmlFor="nv-reason">
             <Input
+              id="nv-reason"
               value={newVersionReason}
               onChange={(e) => setNewVersionReason(e.target.value)}
               placeholder="VD: Cập nhật lại câu hỏi số 3 theo đề cương mới"
@@ -636,9 +679,7 @@ export function ExamDetailPage() {
           </div>
         }
       >
-        {studentPreviewQuery.isLoading ? (
-          <div className="py-8 text-center text-[13px] text-muted">Đang tải bản xem trước...</div>
-        ) : studentPreviewQuery.data ? (
+        {studentPreviewQuery.data ? (
           <div className="max-h-[65vh] overflow-y-auto space-y-4 pr-1">
             <div className="flex items-center justify-between border border-line bg-subtle px-3 py-2 text-[13px]">
               <span className="font-medium text-ink">{studentPreviewQuery.data.title}</span>
@@ -665,7 +706,7 @@ export function ExamDetailPage() {
                   <div className="space-y-1.5 pl-2">
                     {q.options.map((o, i) => (
                       <div key={o.optionId} className="flex items-center gap-2 text-[13px] text-ink">
-                        <span className="inline-flex h-5 w-5 items-center justify-center border border-line text-[11px] text-muted">
+                        <span className="inline-flex h-5 w-5 items-center justify-center border border-line text-[12px] leading-4 text-muted">
                           {String.fromCharCode(65 + i)}
                         </span>
                         <span>{o.label}</span>
@@ -676,7 +717,15 @@ export function ExamDetailPage() {
               ))}
             </div>
           </div>
-        ) : null}
+        ) : studentPreviewQuery.isError ? (
+          <ErrorState
+            bare
+            message={extractUserError(studentPreviewQuery.error).message}
+            onRetry={() => void studentPreviewQuery.refetch()}
+          />
+        ) : (
+          <LoadingState bare message="Đang tải bản xem trước..." />
+        )}
       </Dialog>
     </RoleShell>
   );

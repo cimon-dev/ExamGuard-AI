@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Children, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
-  ArrowLeft,
   Clock,
   Eye,
   Lock,
@@ -30,6 +29,7 @@ import {
   LoadingState,
   Select,
   StatusTag,
+  SummaryStrip,
   Tabs,
   Textarea,
   useToast,
@@ -38,9 +38,19 @@ import { useAuthStore } from '@/features/auth/auth.store';
 import { examsApi } from '@/features/exams/exams.api';
 import { incidentsApi } from '@/features/incidents/incidents.api';
 import { proctoringApi } from '@/features/proctoring/proctoring.api';
+import { SIGNAL_SEVERITY_META } from '@/features/proctoring/severity';
 import { sessionsApi } from '@/features/sessions/sessions.api';
 import { authTokenStore } from '@/lib/auth-storage';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime, formatTime } from '@/lib/format';
+import {
+  EXTENSION_SCOPE_LABELS,
+  INCIDENT_STATUS_LABELS,
+  INTERVENTION_LABELS,
+  PROCTORING_ALERT_LABELS,
+  SNAPSHOT_LABELS,
+  labelOf,
+} from '@/lib/labels';
 import {
   controlApi,
   createControlSessionStompClient,
@@ -66,11 +76,25 @@ const ATTEMPT_STATUS_META: Record<
   EXPIRED: { label: 'Hết hạn', tone: 'neutral' },
 };
 
+/** Same list as the server: states in which the student has started and not yet finished. */
+const IN_EXAM_STATUSES = ['IN_PROGRESS', 'PAUSED', 'INTERRUPTED', 'RECONNECTING'];
+
 const CONNECTION_META: Record<string, { label: string; tone: 'success' | 'warning' | 'neutral' }> = {
   ONLINE: { label: 'Trực tuyến', tone: 'success' },
   STALE: { label: 'Chậm phản hồi', tone: 'warning' },
   OFFLINE: { label: 'Ngoại tuyến', tone: 'neutral' },
 };
+
+const INCIDENT_SEVERITY_LABELS = {
+  LOW: 'Thấp',
+  MEDIUM: 'Trung bình',
+  HIGH: 'Cao',
+  CRITICAL: 'Khẩn cấp',
+};
+
+function attemptStatusMeta(status: string) {
+  return ATTEMPT_STATUS_META[status] ?? { label: 'Khác', tone: 'neutral' as const };
+}
 
 function formatSeconds(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -86,6 +110,29 @@ type ConfirmActionSpec = {
   tone: 'warning' | 'danger';
   execute: (reason: string) => Promise<void>;
 };
+
+/** Nhóm nút trong bảng chi tiết; người không có quyền với nút nào thì tiêu đề cũng ẩn. */
+function ActionGroup({ title, children }: { title: string; children: ReactNode }) {
+  if (Children.toArray(children).length === 0) return null;
+  return (
+    <section className="space-y-2">
+      <h3 className="text-[13px] leading-5 font-semibold text-ink">{title}</h3>
+      <div className="flex flex-wrap gap-2">{children}</div>
+    </section>
+  );
+}
+
+function LogRow({ title, time, children }: { title: ReactNode; time: string; children?: ReactNode }) {
+  return (
+    <div className="px-3 py-2 space-y-0.5 text-[13px] text-ink">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-medium">{title}</span>
+        <span className="text-[12px] leading-4 text-muted tabular-nums whitespace-nowrap">{time}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
 
 export function TeacherControlCenterPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -135,9 +182,6 @@ export function TeacherControlCenterPage() {
   const [quickIncSummary, setQuickIncSummary] = useState('');
   const [quickIncSeverity, setQuickIncSeverity] = useState<'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'>('HIGH');
 
-  const perms = user?.permissions ?? [];
-  const hasPerm = (p: string) => perms.includes(p);
-
   const dashboardQuery = useQuery({
     queryKey: ['control-dashboard', sessionId, statusFilter, search, page],
     queryFn: () =>
@@ -148,10 +192,21 @@ export function TeacherControlCenterPage() {
         size: pageSize,
       }),
     enabled: Boolean(sessionId),
+    placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   });
 
-  const activeAttemptId = selectedRow?.attemptId ?? null;
+  // The server decides per session: a teacher who only proctors here has the assignment's rights.
+  const canManage = dashboardQuery.data?.canManage ?? false;
+  const canExtendTime = dashboardQuery.data?.canExtendTime ?? false;
+  const canPauseResume = dashboardQuery.data?.canPauseResume ?? false;
+  const hasPerm = (p: string) => canManage && (user?.permissions.includes(p) ?? false);
+
+  // The drawer follows the latest table row, so a student who starts while it is open gets their attempt.
+  const liveRow = selectedRow
+    ? (dashboardQuery.data?.students.find((s) => s.studentId === selectedRow.studentId) ?? selectedRow)
+    : null;
+  const activeAttemptId = liveRow?.attemptId ?? null;
 
   const detailQuery = useQuery({
     queryKey: ['control-attempt-detail', activeAttemptId],
@@ -278,8 +333,8 @@ export function TeacherControlCenterPage() {
     mutationFn: () =>
       incidentsApi.create({
         sessionId: sessionId!,
-        attemptId: selectedRow?.attemptId ?? undefined,
-        studentId: selectedRow?.studentId ?? undefined,
+        attemptId: liveRow?.attemptId ?? undefined,
+        studentId: liveRow?.studentId ?? undefined,
         incidentType: 'DEVICE_ISSUE',
         severity: quickIncSeverity,
         summary: quickIncSummary.trim(),
@@ -310,10 +365,11 @@ export function TeacherControlCenterPage() {
             >
               {row.original.fullName}
             </button>
-            <div className="text-[11px] text-muted font-mono">
+            <div className="text-[12px] leading-4 text-muted tabular-nums">
               {row.original.studentCode ?? row.original.username}
               {row.original.attemptNo ? ` · Lượt #${row.original.attemptNo}` : ''}
               {row.original.accessStatus === 'LOCKED' ? ' · Đã khóa' : ''}
+              {row.original.reverifyRequestedAt ? ' · Chờ xác thực lại' : ''}
             </div>
           </div>
         ),
@@ -322,21 +378,15 @@ export function TeacherControlCenterPage() {
         accessorKey: 'attemptStatus',
         header: 'Trạng thái',
         cell: ({ row }) => {
-          const meta = ATTEMPT_STATUS_META[row.original.attemptStatus] ?? {
-            label: row.original.attemptStatus,
-            tone: 'neutral' as const,
-          };
+          const meta = attemptStatusMeta(row.original.attemptStatus);
           return <StatusTag tone={meta.tone} label={meta.label} />;
         },
       },
       {
         accessorKey: 'remainingSeconds',
         header: 'Còn lại',
-        cell: ({ row }) => (
-          <span className="font-mono text-[13px] tabular-nums text-ink">
-            {row.original.attemptId ? formatSeconds(row.original.remainingSeconds) : '—'}
-          </span>
-        ),
+        meta: { align: 'right' },
+        cell: ({ row }) => (row.original.attemptId ? formatSeconds(row.original.remainingSeconds) : '—'),
       },
       {
         accessorKey: 'connectionState',
@@ -350,9 +400,9 @@ export function TeacherControlCenterPage() {
         id: 'alertsIncidents',
         header: 'Cảnh báo / Sự cố',
         cell: ({ row }) => (
-          <span className="text-[12px] tabular-nums text-ink">
+          <span className="whitespace-nowrap">
             {row.original.openAlertCount > 0 ? (
-              <span className="font-medium text-status-warning">{row.original.openAlertCount} cảnh báo</span>
+              <span className="font-medium">{row.original.openAlertCount} cảnh báo</span>
             ) : (
               <span className="text-muted">0 cảnh báo</span>
             )}
@@ -371,25 +421,26 @@ export function TeacherControlCenterPage() {
         cell: ({ row }) => {
           const r = row.original;
           return (
-            <div className="flex flex-wrap items-center gap-1">
-              {r.attemptId && (r.attemptStatus === 'IN_PROGRESS' || r.attemptStatus === 'PAUSED') ? (
+            <div className="flex items-center justify-end gap-1">
+              {canExtendTime && r.attemptId && (r.attemptStatus === 'IN_PROGRESS' || r.attemptStatus === 'PAUSED') ? (
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="row"
                   onClick={() => {
+                    setExtendIncidentId('');
                     setExtendTarget({ mode: 'ATTEMPT', attemptId: r.attemptId!, label: r.fullName });
                     setExtendMinutes('5');
                     setExtendReason('');
                   }}
                 >
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Clock className="h-4 w-4" aria-hidden="true" />
                   <span>+Giờ</span>
                 </Button>
               ) : null}
-              {r.attemptId && r.attemptStatus === 'IN_PROGRESS' ? (
+              {canPauseResume && r.attemptId && r.attemptStatus === 'IN_PROGRESS' ? (
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="row"
                   onClick={() =>
                     setConfirmSpec({
                       title: `Tạm dừng bài thi — ${r.fullName}`,
@@ -403,14 +454,14 @@ export function TeacherControlCenterPage() {
                     })
                   }
                 >
-                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Pause className="h-4 w-4" aria-hidden="true" />
                   <span>Dừng</span>
                 </Button>
               ) : null}
-              {r.attemptId && r.attemptStatus === 'PAUSED' ? (
+              {canPauseResume && r.attemptId && r.attemptStatus === 'PAUSED' ? (
                 <Button
-                  variant="secondary"
-                  size="sm"
+                  variant="ghost"
+                  size="row"
                   onClick={() =>
                     setConfirmSpec({
                       title: `Tiếp tục bài thi — ${r.fullName}`,
@@ -424,13 +475,13 @@ export function TeacherControlCenterPage() {
                     })
                   }
                 >
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Play className="h-4 w-4" aria-hidden="true" />
                   <span>Tiếp tục</span>
                 </Button>
               ) : null}
               <Button
                 variant="secondary"
-                size="sm"
+                size="row"
                 onClick={() => {
                   setSelectedRow(r);
                   setDrawerTab('overview');
@@ -443,228 +494,192 @@ export function TeacherControlCenterPage() {
         },
       },
     ],
-    [notify],
+    [canExtendTime, canPauseResume, notify],
   );
 
-  if (dashboardQuery.isLoading) {
+  if (!dashboardQuery.data) {
     return (
-      <RoleShell pageTitle="Điều hành ca thi">
-        <LoadingState message="Đang tải trung tâm điều hành ca thi..." />
-      </RoleShell>
-    );
-  }
-
-  if (dashboardQuery.isError || !dashboardQuery.data) {
-    return (
-      <RoleShell pageTitle="Điều hành ca thi">
-        <ErrorState
-          message={extractUserError(dashboardQuery.error).message}
-          onRetry={() => void dashboardQuery.refetch()}
-        />
+      <RoleShell pageTitle="Điều hành ca thi" back="/teacher/sessions">
+        {dashboardQuery.isLoading ? (
+          <LoadingState message="Đang tải trung tâm điều hành ca thi..." />
+        ) : (
+          <ErrorState
+            message={extractUserError(dashboardQuery.error).message}
+            onRetry={() => void dashboardQuery.refetch()}
+          />
+        )}
       </RoleShell>
     );
   }
 
   const data = dashboardQuery.data;
   const c = data.counters;
+  // Lần tải mới bị lỗi thì vẫn giữ số liệu cũ, nhưng không được báo là trực tuyến.
+  const isLive = wsConnected && !dashboardQuery.isError;
   const detail = detailQuery.data;
-
-  // Keep selectedRow synced with latest table row
-  const liveRow =
-    selectedRow ? (data.students.find((s) => s.studentId === selectedRow.studentId) ?? selectedRow) : null;
 
   return (
     <RoleShell
       pageTitle={`Điều hành · ${data.sessionCode}`}
+      titleMeta={data.sessionTitle}
+      back="/teacher/sessions"
       pageActions={
-        <div className="flex flex-wrap items-center gap-2">
-          <StatusTag
-            tone={wsConnected ? 'success' : 'warning'}
-            label={wsConnected ? 'Trực tuyến' : 'Đang đồng bộ'}
-          />
-          <Button variant="ghost" size="sm" onClick={() => navigate('/teacher/sessions')}>
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Danh sách ca</span>
-          </Button>
+        <>
           <Button variant="ghost" size="sm" onClick={() => navigate(`/proctor/sessions/${sessionId}`)}>
-            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            <Eye className="h-4 w-4" aria-hidden="true" />
             <span>Giám sát</span>
           </Button>
           <Button variant="secondary" size="sm" onClick={refreshAll}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Làm mới</span>
           </Button>
-        </div>
+        </>
       }
     >
       <div className="space-y-4">
-        {/* Block 1: Single-line Flat Status Summary Strip + Session-wide Actions (ZERO KPI card grids) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink tabular-nums">
-            <span>
-              Tổng: <strong>{c.totalStudents}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Đang thi: <strong className="text-status-success">{c.inProgress}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Tạm dừng: <strong>{c.paused}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Gián đoạn: <strong>{c.interrupted + c.reconnecting}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Chờ duyệt: <strong>{c.requiresReview}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Cảnh báo: <strong className={c.openAlerts > 0 ? 'text-status-warning' : ''}>{c.openAlerts}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Sự cố mở: <strong className={c.openIncidents > 0 ? 'text-status-danger' : ''}>{c.openIncidents}</strong>
-            </span>
-            <span className="text-line">|</span>
-            <span>
-              Đã nộp: <strong>{c.submitted + c.autoSubmitted}</strong>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {hasPerm('ATTEMPT_EXTEND_TIME') ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setExtendTarget({ mode: 'SESSION', label: `Toàn ca ${data.sessionCode}` });
-                  setExtendMinutes('5');
-                  setExtendReason('');
-                }}
-              >
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Gia hạn toàn ca</span>
-              </Button>
-            ) : null}
-
-            {data.sessionStatus === 'LIVE' && hasPerm('SESSION_START') ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() =>
-                  setConfirmSpec({
-                    title: `Tạm dừng toàn ca ${data.sessionCode}`,
-                    consequence: 'Toàn bộ ca thi sẽ chuyển sang trạng thái Tạm dừng cho đến khi bạn mở tiếp tục.',
-                    confirmLabel: 'Tạm dừng ca',
-                    tone: 'warning',
-                    execute: async (reason) => {
-                      await sessionsApi.transition(sessionId!, 'PAUSED', reason);
-                      notify('Đã tạm dừng ca thi.', 'success');
-                    },
-                  })
-                }
-              >
-                Tạm dừng ca
-              </Button>
-            ) : null}
-
-            {data.sessionStatus === 'PAUSED' && hasPerm('SESSION_START') ? (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  setConfirmSpec({
-                    title: `Tiếp tục ca thi ${data.sessionCode}`,
-                    consequence: 'Ca thi sẽ mở lại trạng thái đang diễn ra để thí sinh tiếp tục làm bài.',
-                    confirmLabel: 'Tiếp tục ca',
-                    tone: 'warning',
-                    execute: async (reason) => {
-                      await sessionsApi.transition(sessionId!, 'LIVE', reason);
-                      notify('Đã mở tiếp tục ca thi.', 'success');
-                    },
-                  })
-                }
-              >
-                Tiếp tục ca
-              </Button>
-            ) : null}
-
-            {(data.sessionStatus === 'LIVE' || data.sessionStatus === 'PAUSED') && hasPerm('SESSION_CLOSE') ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  setConfirmSpec({
-                    title: `Đóng ca thi ${data.sessionCode}`,
-                    consequence: 'Hệ thống sẽ thu bài toàn bộ lượt đang làm và chốt điểm ca thi. Thao tác không thể đảo ngược.',
-                    confirmLabel: 'Đóng ca',
-                    tone: 'danger',
-                    execute: async (reason) => {
-                      await sessionsApi.transition(sessionId!, 'CLOSED', reason);
-                      notify('Đã đóng ca thi.', 'success');
-                    },
-                  })
-                }
-              >
-                Đóng ca
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Block 2: Filter Bar + Live Student Table */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="w-64">
-              <Input
-                aria-label="Tìm kiếm thí sinh"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(0);
-                }}
-                placeholder="Tìm theo tên, mã SV, tài khoản..."
+        <SummaryStrip
+          items={[
+            { label: 'Tổng', value: c.totalStudents },
+            { label: 'Đang thi', value: c.inProgress },
+            { label: 'Tạm dừng', value: c.paused },
+            { label: 'Gián đoạn', value: c.interrupted + c.reconnecting },
+            { label: 'Chờ duyệt', value: c.requiresReview },
+            { label: 'Cảnh báo', value: c.openAlerts },
+            { label: 'Sự cố mở', value: c.openIncidents, alert: true },
+            { label: 'Đã nộp', value: c.submitted + c.autoSubmitted },
+          ]}
+          end={
+            <>
+              <StatusTag
+                tone={isLive ? 'success' : 'warning'}
+                label={isLive ? 'Trực tuyến' : 'Đang đồng bộ'}
+                className="mr-2"
               />
-            </div>
-            <div className="w-48">
-              <Select
-                aria-label="Lọc theo trạng thái bài thi"
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(0);
-                }}
-              >
-                <option value="">Tất cả trạng thái</option>
-                {Object.entries(ATTEMPT_STATUS_META).map(([k, m]) => (
-                  <option key={k} value={k}>
-                    {m.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <span className="ml-auto text-[12px] text-muted">{data.sessionTitle}</span>
-          </div>
 
-          <DataTable
-            columns={columns}
-            data={data.students}
-            emptyMessage="Chưa có thí sinh nào phù hợp điều kiện lọc"
-            pagination={{
-              page,
-              size: pageSize,
-              totalItems: data.totalItems,
-              totalPages: data.totalPages,
-              onPageChange: setPage,
-            }}
-          />
-        </div>
+              {canManage && canExtendTime ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setExtendIncidentId('');
+                    setExtendTarget({ mode: 'SESSION', label: `Toàn ca ${data.sessionCode}` });
+                    setExtendMinutes('5');
+                    setExtendReason('');
+                  }}
+                >
+                  Gia hạn toàn ca
+                </Button>
+              ) : null}
+
+              {data.sessionStatus === 'LIVE' && hasPerm('SESSION_START') ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setConfirmSpec({
+                      title: `Tạm dừng toàn ca ${data.sessionCode}`,
+                      consequence: 'Toàn bộ ca thi sẽ chuyển sang trạng thái Tạm dừng cho đến khi bạn mở tiếp tục.',
+                      confirmLabel: 'Tạm dừng ca',
+                      tone: 'warning',
+                      execute: async (reason) => {
+                        await sessionsApi.transition(sessionId!, 'PAUSED', reason);
+                        notify('Đã tạm dừng ca thi.', 'success');
+                      },
+                    })
+                  }
+                >
+                  Tạm dừng ca
+                </Button>
+              ) : null}
+
+              {data.sessionStatus === 'PAUSED' && hasPerm('SESSION_START') ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    setConfirmSpec({
+                      title: `Tiếp tục ca thi ${data.sessionCode}`,
+                      consequence: 'Ca thi sẽ mở lại trạng thái đang diễn ra để thí sinh tiếp tục làm bài.',
+                      confirmLabel: 'Tiếp tục ca',
+                      tone: 'warning',
+                      execute: async (reason) => {
+                        await sessionsApi.transition(sessionId!, 'LIVE', reason);
+                        notify('Đã mở tiếp tục ca thi.', 'success');
+                      },
+                    })
+                  }
+                >
+                  Tiếp tục ca
+                </Button>
+              ) : null}
+
+              {(data.sessionStatus === 'LIVE' || data.sessionStatus === 'PAUSED') && hasPerm('SESSION_CLOSE') ? (
+                <Button
+                  variant="dangerOutline"
+                  size="sm"
+                  onClick={() =>
+                    setConfirmSpec({
+                      title: `Đóng ca thi ${data.sessionCode}`,
+                      consequence: 'Hệ thống sẽ thu bài toàn bộ lượt đang làm và chốt điểm ca thi. Thao tác không thể đảo ngược.',
+                      confirmLabel: 'Đóng ca',
+                      tone: 'danger',
+                      execute: async (reason) => {
+                        await sessionsApi.transition(sessionId!, 'CLOSED', reason);
+                        notify('Đã đóng ca thi.', 'success');
+                      },
+                    })
+                  }
+                >
+                  Đóng ca
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+
+        <DataTable
+          columns={columns}
+          data={data.students}
+          getRowId={(student) => student.studentId}
+          fetching={dashboardQuery.isPlaceholderData}
+          refreshing={dashboardQuery.isFetching}
+          emptyMessage="Chưa có thí sinh nào phù hợp điều kiện lọc"
+          searchValue={search}
+          onSearchChange={(value) => {
+            setSearch(value);
+            setPage(0);
+          }}
+          searchLabel="Tìm kiếm thí sinh"
+          searchPlaceholder="Tìm theo tên, mã SV, tài khoản..."
+          filterSlot={
+            <Select
+              aria-label="Lọc theo trạng thái bài thi"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(0);
+              }}
+              className="w-full sm:w-[168px] text-[13px]"
+            >
+              <option value="">Tất cả trạng thái</option>
+              {Object.entries(ATTEMPT_STATUS_META).map(([k, m]) => (
+                <option key={k} value={k}>
+                  {m.label}
+                </option>
+              ))}
+            </Select>
+          }
+          pagination={{
+            page,
+            size: pageSize,
+            totalItems: data.totalItems,
+            totalPages: data.totalPages,
+            onPageChange: setPage,
+          }}
+        />
       </div>
 
-      {/* Block 3: Student Control Drawer */}
+      {/* Student Control Drawer */}
       <Drawer
         open={Boolean(liveRow)}
         onClose={() => setSelectedRow(null)}
@@ -675,9 +690,9 @@ export function TeacherControlCenterPage() {
           <div className="space-y-4">
             <InlineAlert tone="info" message="Thí sinh chưa bắt đầu lượt làm bài nào trong ca thi này." />
             <div className="flex flex-wrap gap-2">
-              {liveRow.accessStatus !== 'LOCKED' ? (
+              {!canManage || liveRow.accessStatus === 'REMOVED' ? null : liveRow.accessStatus !== 'LOCKED' ? (
                 <Button
-                  variant="secondary"
+                  variant="dangerOutline"
                   size="sm"
                   onClick={() =>
                     setConfirmSpec({
@@ -692,7 +707,7 @@ export function TeacherControlCenterPage() {
                     })
                   }
                 >
-                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Lock className="h-4 w-4" aria-hidden="true" />
                   <span>Khóa truy cập</span>
                 </Button>
               ) : (
@@ -712,16 +727,17 @@ export function TeacherControlCenterPage() {
                     })
                   }
                 >
-                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Unlock className="h-4 w-4" aria-hidden="true" />
                   <span>Mở khóa truy cập</span>
                 </Button>
               )}
             </div>
           </div>
         ) : detailQuery.isLoading ? (
-          <LoadingState message="Đang tải dữ liệu bài thi..." />
-        ) : detailQuery.isError || !detail ? (
+          <LoadingState bare message="Đang tải dữ liệu bài thi..." />
+        ) : !detail ? (
           <ErrorState
+            bare
             message={extractUserError(detailQuery.error).message}
             onRetry={() => void detailQuery.refetch()}
           />
@@ -743,105 +759,108 @@ export function TeacherControlCenterPage() {
             {/* Tab 1: Overview & Control Actions */}
             {drawerTab === 'overview' ? (
               <div className="space-y-5">
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 border border-line bg-subtle/50 p-3 text-[12px]">
-                  <div>
-                    <span className="text-muted">Trạng thái: </span>
-                    <StatusTag
-                      tone={(ATTEMPT_STATUS_META[detail.status] ?? { tone: 'neutral' }).tone}
-                      label={(ATTEMPT_STATUS_META[detail.status] ?? { label: detail.status }).label}
-                    />
-                  </div>
-                  <div className="tabular-nums">
-                    <span className="text-muted">Lượt thi: </span>
-                    <strong className="text-ink">#{detail.attemptNo}</strong>
-                  </div>
-                  <div className="tabular-nums">
-                    <span className="text-muted">Còn lại: </span>
-                    <strong className="font-mono text-ink">{formatSeconds(detail.remainingSeconds)}</strong>
-                  </div>
-                  <div className="tabular-nums">
-                    <span className="text-muted">Đã gia hạn / Tạm dừng: </span>
-                    <strong className="text-ink">
-                      +{Math.round(detail.extendedSeconds / 60)}p / {detail.accumulatedPauseSeconds}s
-                    </strong>
-                  </div>
-                  <div className="tabular-nums">
-                    <span className="text-muted">Điểm rủi ro: </span>
-                    <strong className="text-ink">{detail.riskScore}</strong>
-                  </div>
-                  <div className="tabular-nums">
-                    <span className="text-muted">Hạn nộp: </span>
-                    <span className="text-ink">
-                      {detail.deadlineAt ? new Date(detail.deadlineAt).toLocaleTimeString('vi-VN') : '—'}
-                    </span>
-                  </div>
-                </div>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 border-b border-line pb-4 text-[13px] tabular-nums">
+                  {(
+                    [
+                      ['Trạng thái', <StatusTag key="status" {...attemptStatusMeta(detail.status)} />],
+                      ['Lượt thi', `#${detail.attemptNo}`],
+                      ['Còn lại', formatSeconds(detail.remainingSeconds)],
+                      ['Hạn nộp', formatTime(detail.deadlineAt, true)],
+                      ['Đã gia hạn', `${Math.round(detail.extendedSeconds / 60)} phút`],
+                      ['Đã tạm dừng', formatSeconds(detail.accumulatedPauseSeconds)],
+                      ['Điểm rủi ro', detail.riskScore],
+                    ] satisfies [string, ReactNode][]
+                  ).map(([label, value]) => (
+                    <div key={label} className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
+                      <dt className="text-muted">{label}</dt>
+                      <dd className="font-medium text-ink">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
 
-                {/* Live Controls */}
-                <div className="space-y-2">
-                  <div className="text-[12px] font-semibold uppercase tracking-wide text-muted">
-                    Điều khiển thời gian & giao tiếp
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(detail.status === 'IN_PROGRESS' || detail.status === 'PAUSED') && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setExtendTarget({ mode: 'ATTEMPT', attemptId: detail.attemptId, label: detail.studentName });
-                          setExtendMinutes('5');
-                          setExtendReason('');
-                        }}
-                      >
-                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Gia hạn giờ</span>
-                      </Button>
-                    )}
+                <ActionGroup title="Trong giờ thi">
+                  {canExtendTime && (detail.status === 'IN_PROGRESS' || detail.status === 'PAUSED') && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setExtendIncidentId('');
+                        setExtendTarget({ mode: 'ATTEMPT', attemptId: detail.attemptId, label: detail.studentName });
+                        setExtendMinutes('5');
+                        setExtendReason('');
+                      }}
+                    >
+                      <Clock className="h-4 w-4" aria-hidden="true" />
+                      <span>Gia hạn giờ</span>
+                    </Button>
+                  )}
 
-                    {detail.status === 'IN_PROGRESS' && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Tạm dừng bài thi — ${detail.studentName}`,
-                            consequence: 'Màn hình thi khóa tạm, đồng hồ giữ nguyên và tạo snapshot bảo toàn bài làm.',
-                            confirmLabel: 'Tạm dừng',
-                            tone: 'warning',
-                            execute: async (reason) => {
-                              await controlApi.pauseAttempt(detail.attemptId, reason);
-                              notify('Đã tạm dừng bài thi.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Tạm dừng</span>
-                      </Button>
-                    )}
+                  {canPauseResume && detail.status === 'IN_PROGRESS' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Tạm dừng bài thi — ${detail.studentName}`,
+                          consequence: 'Màn hình thi khóa tạm, đồng hồ giữ nguyên và bài làm được lưu lại.',
+                          confirmLabel: 'Tạm dừng',
+                          tone: 'warning',
+                          execute: async (reason) => {
+                            await controlApi.pauseAttempt(detail.attemptId, reason);
+                            notify('Đã tạm dừng bài thi.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                      <span>Tạm dừng</span>
+                    </Button>
+                  )}
 
-                    {detail.status === 'PAUSED' && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Tiếp tục bài thi — ${detail.studentName}`,
-                            consequence: 'Thí sinh tiếp tục làm bài, deadline tự động cộng bù đúng thời gian tạm dừng.',
-                            confirmLabel: 'Tiếp tục',
-                            tone: 'warning',
-                            execute: async (reason) => {
-                              await controlApi.resumeAttempt(detail.attemptId, reason);
-                              notify('Đã mở tiếp tục bài thi.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Tiếp tục</span>
-                      </Button>
-                    )}
+                  {canPauseResume && detail.status === 'PAUSED' && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Tiếp tục bài thi — ${detail.studentName}`,
+                          consequence: 'Thí sinh tiếp tục làm bài, hạn nộp tự động cộng bù đúng thời gian tạm dừng.',
+                          confirmLabel: 'Tiếp tục',
+                          tone: 'warning',
+                          execute: async (reason) => {
+                            await controlApi.resumeAttempt(detail.attemptId, reason);
+                            notify('Đã mở tiếp tục bài thi.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>Tiếp tục</span>
+                    </Button>
+                  )}
 
+                  {detail.reverifyRequestedAt ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Xác nhận danh tính — ${detail.studentName}`,
+                          consequence:
+                            'Yêu cầu xác thực lại khuôn mặt được đóng với kết quả đã kiểm tra trực tiếp. Chỉ xác nhận khi đã đối chiếu giấy tờ của thí sinh.',
+                          confirmLabel: 'Xác nhận',
+                          tone: 'warning',
+                          execute: async (reason) => {
+                            await controlApi.confirmIdentity(detail.attemptId, reason);
+                            notify('Đã xác nhận danh tính của thí sinh.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      <ScanFace className="h-4 w-4" aria-hidden="true" />
+                      <span>Đã kiểm tra trực tiếp</span>
+                    </Button>
+                  ) : IN_EXAM_STATUSES.includes(detail.status) ? (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -858,169 +877,167 @@ export function TeacherControlCenterPage() {
                         })
                       }
                     >
-                      <ScanFace className="h-3.5 w-3.5" aria-hidden="true" />
+                      <ScanFace className="h-4 w-4" aria-hidden="true" />
                       <span>Yêu cầu xác thực lại</span>
                     </Button>
+                  ) : null}
 
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setMessageAttemptId(detail.attemptId);
+                      setMessageBody('');
+                      setMessageReason('');
+                    }}
+                  >
+                    <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                    <span>Gửi hướng dẫn</span>
+                  </Button>
+                </ActionGroup>
+
+                <ActionGroup title="Lượt thi">
+                  {hasPerm('EXAM_RESHUFFLE') && (detail.status === 'IN_PROGRESS' || detail.status === 'PAUSED') && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Trộn lại thứ tự câu & đáp án — ${detail.studentName}`,
+                          consequence: 'Thứ tự hiển thị câu hỏi và đáp án sẽ đảo lại ngay; mọi đáp án đã chọn vẫn được bảo toàn nguyên vẹn theo mã định danh.',
+                          confirmLabel: 'Trộn lại đề',
+                          tone: 'warning',
+                          execute: async (reason) => {
+                            await controlApi.reshuffleAttempt(detail.attemptId, reason);
+                            notify('Đã trộn lại thứ tự câu và đáp án.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      <Shuffle className="h-4 w-4" aria-hidden="true" />
+                      <span>Trộn lại đề</span>
+                    </Button>
+                  )}
+
+                  {hasPerm('ATTEMPT_RESET') && !['RESET', 'VOIDED'].includes(detail.status) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Đặt lại lượt thi — ${detail.studentName}`,
+                          consequence: 'Lượt hiện tại chuyển sang trạng thái Đã đặt lại (giữ nguyên lịch sử đáp án và các bản lưu), đồng thời tạo lượt thi mới sạch để thí sinh làm lại.',
+                          confirmLabel: 'Đặt lại lượt thi',
+                          tone: 'danger',
+                          execute: async (reason) => {
+                            const res = await controlApi.resetAttempt(detail.attemptId, false, reason);
+                            notify(`Đã tạo lượt thi mới #${res.newAttemptNo}.`, 'success');
+                            setSelectedRow((prev) => (prev ? { ...prev, attemptId: res.newAttemptId } : prev));
+                          },
+                        })
+                      }
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      <span>Đặt lại lượt thi</span>
+                    </Button>
+                  )}
+
+                  {hasPerm('EXAM_REISSUE') && !['RESET', 'VOIDED'].includes(detail.status) && (
                     <Button
                       variant="secondary"
                       size="sm"
                       onClick={() => {
-                        setMessageAttemptId(detail.attemptId);
-                        setMessageBody('');
-                        setMessageReason('');
+                        setReissueAttemptId(detail.attemptId);
+                        setReissueVersionId(data.examVersionId);
+                        setReissueReason('');
                       }}
                     >
-                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Gửi hướng dẫn</span>
+                      Cấp phát đề mới
                     </Button>
-                  </div>
-                </div>
+                  )}
 
-                {/* Attempt & Exam Recovery Controls */}
-                <div className="space-y-2 border-t border-line pt-4">
-                  <div className="text-[12px] font-semibold uppercase tracking-wide text-muted">
-                    Quản lý lượt thi & đề thi (có kiểm toán)
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {hasPerm('EXAM_RESHUFFLE') && (detail.status === 'IN_PROGRESS' || detail.status === 'PAUSED') && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Trộn lại thứ tự câu & đáp án — ${detail.studentName}`,
-                            consequence: 'Thứ tự hiển thị câu hỏi và đáp án sẽ đảo lại ngay; mọi đáp án đã chọn vẫn được bảo toàn nguyên vẹn theo mã định danh.',
-                            confirmLabel: 'Trộn lại đề',
-                            tone: 'warning',
-                            execute: async (reason) => {
-                              await controlApi.reshuffleAttempt(detail.attemptId, reason);
-                              notify('Đã trộn lại thứ tự câu và đáp án.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Trộn lại đề</span>
-                      </Button>
-                    )}
-
-                    {hasPerm('ATTEMPT_RESET') && !['RESET', 'VOIDED'].includes(detail.status) && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Đặt lại lượt thi — ${detail.studentName}`,
-                            consequence: 'Lượt hiện tại chuyển sang trạng thái Đã đặt lại (giữ nguyên lịch sử đáp án & snapshot), đồng thời tạo lượt thi mới sạch để thí sinh làm lại.',
-                            confirmLabel: 'Đặt lại lượt thi',
-                            tone: 'danger',
-                            execute: async (reason) => {
-                              const res = await controlApi.resetAttempt(detail.attemptId, false, reason);
-                              notify(`Đã tạo lượt thi mới #${res.newAttemptNo}.`, 'success');
-                              setSelectedRow((prev) => (prev ? { ...prev, attemptId: res.newAttemptId } : prev));
-                            },
-                          })
-                        }
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Đặt lại lượt thi</span>
-                      </Button>
-                    )}
-
-                    {hasPerm('EXAM_REISSUE') && !['RESET', 'VOIDED'].includes(detail.status) && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setReissueAttemptId(detail.attemptId);
-                          setReissueVersionId('');
-                          setReissueReason('');
-                        }}
-                      >
-                        Cấp phát đề mới
-                      </Button>
-                    )}
-
-                    {hasPerm('ATTEMPT_REOPEN') && ['SUBMITTED', 'AUTO_SUBMITTED'].includes(detail.status) && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => {
-                          setReopenAttemptId(detail.attemptId);
-                          setReopenMinutes('10');
-                          setReopenReason('');
-                        }}
-                      >
-                        Mở lại bài thi
-                      </Button>
-                    )}
-
-                    {['IN_PROGRESS', 'PAUSED', 'INTERRUPTED', 'RECONNECTING'].includes(detail.status) && (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Thu bài ngay — ${detail.studentName}`,
-                            consequence: 'Hệ thống sẽ chốt và chấm điểm ngay toàn bộ đáp án hiện đã lưu trên máy chủ. Thí sinh không thể tiếp tục làm bài.',
-                            confirmLabel: 'Thu bài ngay',
-                            tone: 'danger',
-                            execute: async (reason) => {
-                              await controlApi.forceSubmitAttempt(detail.attemptId, reason);
-                              notify('Đã thu bài thi của thí sinh.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        Thu bài ngay
-                      </Button>
-                    )}
-
-                    {hasPerm('ATTEMPT_VOID') && !['VOIDED', 'RESET'].includes(detail.status) && (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Hủy hiệu lực lượt thi — ${detail.studentName}`,
-                            consequence: 'Lượt thi sẽ bị đánh dấu Đã hủy lượt (không xóa dữ liệu lịch sử) và không tính kết quả.',
-                            confirmLabel: 'Hủy lượt thi',
-                            tone: 'danger',
-                            execute: async (reason) => {
-                              await controlApi.voidAttempt(detail.attemptId, reason);
-                              notify('Đã hủy hiệu lực lượt thi.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        Hủy lượt thi
-                      </Button>
-                    )}
-
-                    {hasPerm('ATTEMPT_RESET') && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setConfirmSpec({
-                            title: `Cấp quyền thi lại — ${detail.studentName}`,
-                            consequence: 'Thí sinh sẽ được phép vào lại ca thi để thực hiện thêm 1 lượt làm bài mới.',
-                            confirmLabel: 'Cấp thi lại',
-                            tone: 'warning',
-                            execute: async (reason) => {
-                              await controlApi.grantRetake(sessionId!, detail.studentId, reason);
-                              notify('Đã cấp quyền thi lại cho thí sinh.', 'success');
-                            },
-                          })
-                        }
-                      >
-                        Cấp thi lại
-                      </Button>
-                    )}
-
+                  {hasPerm('ATTEMPT_REOPEN') && ['SUBMITTED', 'AUTO_SUBMITTED'].includes(detail.status) && (
                     <Button
-                      variant="ghost"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setReopenAttemptId(detail.attemptId);
+                        setReopenMinutes('10');
+                        setReopenReason('');
+                      }}
+                    >
+                      Mở lại bài thi
+                    </Button>
+                  )}
+
+                  {hasPerm('ATTEMPT_RESET') && !['LOCKED', 'REMOVED'].includes(liveRow.accessStatus) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Cấp quyền thi lại — ${detail.studentName}`,
+                          consequence: 'Thí sinh sẽ được phép vào lại ca thi để thực hiện thêm 1 lượt làm bài mới.',
+                          confirmLabel: 'Cấp thi lại',
+                          tone: 'warning',
+                          execute: async (reason) => {
+                            await controlApi.grantRetake(sessionId!, detail.studentId, reason);
+                            notify('Đã cấp quyền thi lại cho thí sinh.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      Cấp thi lại
+                    </Button>
+                  )}
+                </ActionGroup>
+
+                <ActionGroup title="Kết thúc và khóa">
+                  {canManage && IN_EXAM_STATUSES.includes(detail.status) && (
+                    <Button
+                      variant="dangerOutline"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Thu bài ngay — ${detail.studentName}`,
+                          consequence: 'Hệ thống sẽ chốt và chấm điểm ngay toàn bộ đáp án hiện đã lưu trên máy chủ. Thí sinh không thể tiếp tục làm bài.',
+                          confirmLabel: 'Thu bài ngay',
+                          tone: 'danger',
+                          execute: async (reason) => {
+                            await controlApi.forceSubmitAttempt(detail.attemptId, reason);
+                            notify('Đã thu bài thi của thí sinh.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      Thu bài ngay
+                    </Button>
+                  )}
+
+                  {hasPerm('ATTEMPT_VOID') && !['VOIDED', 'RESET'].includes(detail.status) && (
+                    <Button
+                      variant="dangerOutline"
+                      size="sm"
+                      onClick={() =>
+                        setConfirmSpec({
+                          title: `Hủy hiệu lực lượt thi — ${detail.studentName}`,
+                          consequence: 'Lượt thi sẽ bị đánh dấu Đã hủy lượt (không xóa dữ liệu lịch sử) và không tính kết quả.',
+                          confirmLabel: 'Hủy lượt thi',
+                          tone: 'danger',
+                          execute: async (reason) => {
+                            await controlApi.voidAttempt(detail.attemptId, reason);
+                            notify('Đã hủy hiệu lực lượt thi.', 'success');
+                          },
+                        })
+                      }
+                    >
+                      Hủy lượt thi
+                    </Button>
+                  )}
+
+                  {canManage && liveRow.accessStatus !== 'REMOVED' && (
+                    <Button
+                      variant={liveRow.accessStatus === 'LOCKED' ? 'secondary' : 'dangerOutline'}
                       size="sm"
                       onClick={() => {
                         const isLocked = liveRow.accessStatus === 'LOCKED';
@@ -1040,8 +1057,8 @@ export function TeacherControlCenterPage() {
                     >
                       {liveRow.accessStatus === 'LOCKED' ? 'Mở khóa truy cập' : 'Khóa truy cập'}
                     </Button>
-                  </div>
-                </div>
+                  )}
+                </ActionGroup>
               </div>
             ) : null}
 
@@ -1052,47 +1069,48 @@ export function TeacherControlCenterPage() {
                   <div className="text-[13px] font-semibold text-ink">Đáp án hiện tại trên máy chủ</div>
                   <div className="divide-y divide-line border border-line">
                     {detail.answers.map((a) => (
-                      <div key={a.examVersionQuestionId} className="px-3 py-2 text-[12px] space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-ink">Câu {a.displayOrder}</span>
-                          <span className="text-muted tabular-nums">
-                            {a.savedAt ? `Lưu lúc ${new Date(a.savedAt).toLocaleTimeString('vi-VN')} (v${a.answerVersion})` : 'Chưa trả lời'}
-                          </span>
-                        </div>
+                      <LogRow
+                        key={a.examVersionQuestionId}
+                        title={`Câu ${a.displayOrder}`}
+                        time={a.savedAt ? `Lưu lúc ${formatTime(a.savedAt, true)} (v${a.answerVersion})` : 'Chưa trả lời'}
+                      >
                         <div className="text-muted line-clamp-1">{a.content}</div>
-                        <div className="text-ink">
-                          Đã chọn: <strong>{a.selectedLabels.length > 0 ? a.selectedLabels.join('; ') : '—'}</strong>
+                        <div>
+                          Đã chọn:{' '}
+                          <span className="font-medium">{a.selectedLabels.length > 0 ? a.selectedLabels.join('; ') : '—'}</span>
                         </div>
-                      </div>
+                      </LogRow>
                     ))}
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <div className="text-[13px] font-semibold text-ink">Ảnh chụp bài làm (Snapshots)</div>
+                  <div className="text-[13px] font-semibold text-ink">Bản lưu bài làm</div>
                   {detail.snapshots.length === 0 ? (
-                    <div className="text-[12px] text-muted">Chưa có snapshot nào.</div>
+                    <div className="text-[13px] text-muted">Chưa có bản lưu nào.</div>
                   ) : (
                     <div className="divide-y divide-line border border-line">
                       {detail.snapshots.map((sn) => (
-                        <div key={sn.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[12px]">
+                        <div key={sn.id} className="px-3 py-2 flex items-center justify-between gap-3 text-[13px]">
                           <div>
-                            <span className="font-medium text-ink">{sn.snapshotType}</span>
-                            <span className="text-muted"> · {sn.answerCount} câu đã lưu · {new Date(sn.createdAt).toLocaleString('vi-VN')}</span>
+                            <div className="font-medium text-ink">{labelOf(SNAPSHOT_LABELS, sn.snapshotType)}</div>
+                            <div className="text-[12px] leading-4 text-muted tabular-nums">
+                              {sn.answerCount} câu đã lưu · {formatDateTime(sn.createdAt, true)}
+                            </div>
                           </div>
                           {hasPerm('ATTEMPT_RESET') && (detail.status === 'IN_PROGRESS' || detail.status === 'PAUSED') ? (
                             <Button
                               variant="secondary"
-                              size="sm"
+                              size="row"
                               onClick={() =>
                                 setConfirmSpec({
-                                  title: 'Khôi phục bài làm từ snapshot',
-                                  consequence: 'Đáp án hiện tại sẽ được khôi phục về đúng trạng thái tại thời điểm chụp snapshot này.',
+                                  title: 'Khôi phục bài làm từ bản lưu',
+                                  consequence: 'Đáp án hiện tại sẽ được khôi phục về đúng trạng thái tại thời điểm tạo bản lưu này.',
                                   confirmLabel: 'Khôi phục',
                                   tone: 'warning',
                                   execute: async (reason) => {
                                     await controlApi.restoreSnapshot(detail.attemptId, sn.id, reason);
-                                    notify('Đã khôi phục bài làm từ snapshot.', 'success');
+                                    notify('Đã khôi phục bài làm từ bản lưu.', 'success');
                                   },
                                 })
                               }
@@ -1112,18 +1130,18 @@ export function TeacherControlCenterPage() {
             {drawerTab === 'timeline' ? (
               <div className="space-y-2">
                 {detail.interventions.length === 0 && detail.extensions.length === 0 && detail.recoveryActions.length === 0 ? (
-                  <div className="text-[12px] text-muted">Chưa ghi nhận mốc can thiệp hay gia hạn nào.</div>
+                  <div className="text-[13px] text-muted">Chưa ghi nhận mốc can thiệp hay gia hạn nào.</div>
                 ) : (
                   <div className="divide-y divide-line border border-line">
                     {detail.interventions.map((iv) => (
-                      <div key={iv.id} className="px-3 py-2 text-[12px] space-y-0.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-ink">{iv.actionType}</span>
-                          <span className="text-muted tabular-nums">{new Date(iv.createdAt).toLocaleString('vi-VN')}</span>
-                        </div>
-                        <div className="text-ink">{iv.reason}</div>
-                        <div className="text-muted">Thực hiện bởi: {iv.actorName}</div>
-                      </div>
+                      <LogRow
+                        key={iv.id}
+                        title={labelOf(INTERVENTION_LABELS, iv.actionType)}
+                        time={formatDateTime(iv.createdAt, true)}
+                      >
+                        <div>{iv.reason}</div>
+                        <div className="text-[12px] leading-4 text-muted">Thực hiện bởi: {iv.actorName}</div>
+                      </LogRow>
                     ))}
                   </div>
                 )}
@@ -1134,10 +1152,10 @@ export function TeacherControlCenterPage() {
             {drawerTab === 'proctoring' ? (
               <div className="space-y-3">
                 {proctorTimelineQuery.isLoading ? (
-                  <LoadingState message="Đang tải dữ liệu giám sát..." />
+                  <LoadingState bare message="Đang tải dữ liệu giám sát..." />
                 ) : proctorTimelineQuery.data ? (
                   <>
-                    <div className="flex items-center justify-between text-[12px]">
+                    <div className="flex items-center justify-between gap-3 text-[13px] tabular-nums">
                       <span>
                         Cảnh báo: <strong>{proctorTimelineQuery.data.alerts.length}</strong> · Sự kiện:{' '}
                         <strong>{proctorTimelineQuery.data.events.length}</strong>
@@ -1148,26 +1166,30 @@ export function TeacherControlCenterPage() {
                     </div>
                     <div className="divide-y divide-line border border-line">
                       {proctorTimelineQuery.data.alerts.length === 0 ? (
-                        <div className="px-3 py-4 text-[12px] text-muted">Không có cảnh báo giám sát nào.</div>
+                        <div className="px-3 py-4 text-[13px] text-muted">Không có cảnh báo giám sát nào.</div>
                       ) : (
                         proctorTimelineQuery.data.alerts.map((al) => (
-                          <div key={al.id} className="px-3 py-2 text-[12px]">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-ink">{al.alertType}</span>
-                              <span className="text-muted tabular-nums">
-                                {new Date(al.lastSeenAt).toLocaleTimeString('vi-VN')}
-                              </span>
-                            </div>
+                          <LogRow
+                            key={al.id}
+                            title={labelOf(PROCTORING_ALERT_LABELS, al.alertType)}
+                            time={formatTime(al.lastSeenAt, true)}
+                          >
                             <div className="text-muted">
                               {typeof al.explanation?.summary === 'string'
                                 ? al.explanation.summary
-                                : `Mức ${al.severity} · ${al.signalCount} tín hiệu`}
+                                : `Mức ${SIGNAL_SEVERITY_META[al.severity].label.toLowerCase()} · ${al.signalCount} tín hiệu`}
                             </div>
-                          </div>
+                          </LogRow>
                         ))
                       )}
                     </div>
                   </>
+                ) : proctorTimelineQuery.error ? (
+                  <ErrorState
+                    bare
+                    message={extractUserError(proctorTimelineQuery.error).message}
+                    onRetry={() => void proctorTimelineQuery.refetch()}
+                  />
                 ) : null}
               </div>
             ) : null}
@@ -1182,18 +1204,19 @@ export function TeacherControlCenterPage() {
                   </Button>
                 </div>
                 {detail.incidents.length === 0 ? (
-                  <div className="text-[12px] text-muted">Chưa có sự cố nào cho lượt thi này.</div>
+                  <div className="text-[13px] text-muted">Chưa có sự cố nào cho lượt thi này.</div>
                 ) : (
                   <div className="divide-y divide-line border border-line">
                     {detail.incidents.map((inc) => (
-                      <div key={inc.id} className="px-3 py-2 text-[12px] flex items-center justify-between gap-2">
+                      <div key={inc.id} className="px-3 py-2 text-[13px] flex items-center justify-between gap-3">
                         <div>
                           <div className="font-medium text-ink">{inc.summary}</div>
-                          <div className="text-muted">
-                            {inc.status} · {inc.severity} · {new Date(inc.openedAt).toLocaleString('vi-VN')}
+                          <div className="text-[12px] leading-4 text-muted tabular-nums">
+                            {labelOf(INCIDENT_STATUS_LABELS, inc.status)} · {labelOf(INCIDENT_SEVERITY_LABELS, inc.severity)} ·{' '}
+                            {formatDateTime(inc.openedAt, true)}
                           </div>
                         </div>
-                        <Button variant="ghost" size="sm" onClick={() => navigate('/teacher/incidents')}>
+                        <Button variant="ghost" size="row" onClick={() => navigate('/teacher/incidents')}>
                           Xử lý
                         </Button>
                       </div>
@@ -1209,17 +1232,17 @@ export function TeacherControlCenterPage() {
                 <div className="space-y-2">
                   <div className="text-[13px] font-semibold text-ink">Lịch sử gia hạn ({detail.extensions.length})</div>
                   {detail.extensions.length === 0 ? (
-                    <div className="text-[12px] text-muted">Chưa có lần gia hạn nào.</div>
+                    <div className="text-[13px] text-muted">Chưa có lần gia hạn nào.</div>
                   ) : (
                     <div className="divide-y divide-line border border-line">
                       {detail.extensions.map((ex) => (
-                        <div key={ex.id} className="px-3 py-2 text-[12px]">
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium text-ink">+{ex.addedMinutes} phút ({ex.scope})</span>
-                            <span className="text-muted tabular-nums">{new Date(ex.createdAt).toLocaleString('vi-VN')}</span>
-                          </div>
+                        <LogRow
+                          key={ex.id}
+                          title={`+${ex.addedMinutes} phút (${labelOf(EXTENSION_SCOPE_LABELS, ex.scope)})`}
+                          time={formatDateTime(ex.createdAt, true)}
+                        >
                           <div className="text-muted">{ex.reason} · {ex.actorName}</div>
-                        </div>
+                        </LogRow>
                       ))}
                     </div>
                   )}
@@ -1228,17 +1251,17 @@ export function TeacherControlCenterPage() {
                 <div className="space-y-2">
                   <div className="text-[13px] font-semibold text-ink">Nhật ký can thiệp ({detail.interventions.length})</div>
                   {detail.interventions.length === 0 ? (
-                    <div className="text-[12px] text-muted">Chưa có can thiệp nào.</div>
+                    <div className="text-[13px] text-muted">Chưa có can thiệp nào.</div>
                   ) : (
                     <div className="divide-y divide-line border border-line">
                       {detail.interventions.map((iv) => (
-                        <div key={iv.id} className="px-3 py-2 text-[12px]">
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium text-ink">{iv.actionType}</span>
-                            <span className="text-muted tabular-nums">{new Date(iv.createdAt).toLocaleString('vi-VN')}</span>
-                          </div>
+                        <LogRow
+                          key={iv.id}
+                          title={labelOf(INTERVENTION_LABELS, iv.actionType)}
+                          time={formatDateTime(iv.createdAt, true)}
+                        >
                           <div className="text-muted">{iv.reason} · {iv.actorName}</div>
-                        </div>
+                        </LogRow>
                       ))}
                     </div>
                   )}
@@ -1307,7 +1330,7 @@ export function TeacherControlCenterPage() {
                 <option value="">Không liên kết</option>
                 {detail.incidents.map((inc) => (
                   <option key={inc.id} value={inc.id}>
-                    {inc.summary} ({inc.status})
+                    {inc.summary} ({labelOf(INCIDENT_STATUS_LABELS, inc.status)})
                   </option>
                 ))}
               </Select>
@@ -1448,8 +1471,9 @@ export function TeacherControlCenterPage() {
               onChange={(e) => setReissueVersionId(e.target.value)}
             >
               <option value="">Chọn đề thi...</option>
+              <option value={data.examVersionId}>Đề của ca thi này</option>
               {(publishedExamsQuery.data?.items ?? [])
-                .filter((e) => e.publishedVersionId)
+                .filter((e) => e.publishedVersionId && e.publishedVersionId !== data.examVersionId)
                 .map((e) => (
                   <option key={e.publishedVersionId!} value={e.publishedVersionId!}>
                     {e.code} — {e.title} (v{e.currentVersionNo})
@@ -1497,10 +1521,11 @@ export function TeacherControlCenterPage() {
               value={quickIncSeverity}
               onChange={(e) => setQuickIncSeverity(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL')}
             >
-              <option value="LOW">Thấp</option>
-              <option value="MEDIUM">Trung bình</option>
-              <option value="HIGH">Cao</option>
-              <option value="CRITICAL">Khẩn cấp</option>
+              {Object.entries(INCIDENT_SEVERITY_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </Select>
           </FormField>
           <FormField label="Tóm tắt sự cố" htmlFor="qinc-sum" required>

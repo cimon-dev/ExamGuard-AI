@@ -43,7 +43,7 @@ public final class ProctoringDtos {
 
     public record AiFrameResponse(
             UUID attemptId,
-            String status, // OK | NO_FACE | MULTIPLE_FACES | OBSTRUCTED | SERVICE_UNAVAILABLE
+            String status, // OK | NO_FACE | MULTIPLE_FACES | OBSTRUCTED | UNREADABLE_FRAME | SERVICE_UNAVAILABLE
             int faceCount,
             Boolean identityMatched,
             boolean confirmationRequired,

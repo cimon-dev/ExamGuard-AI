@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
   Button,
   ConfirmActionDialog,
+  DataTable,
   ErrorState,
   Input,
   LoadingState,
@@ -13,7 +15,110 @@ import {
   useToast,
 } from '@/components/ui';
 import { extractUserError } from '@/lib/error-messages';
-import { systemApi, type SystemSettingItem } from './system.api';
+import { formatDateTime } from '@/lib/format';
+import { JOB_LABELS, JOB_STATUS_LABELS, SETTING_CATEGORY_LABELS, SETTING_META, labelOf } from '@/lib/labels';
+import {
+  systemApi,
+  type BackgroundJobLogItem,
+  type ServiceComponentHealth,
+  type SystemSettingItem,
+} from './system.api';
+
+function settingLabel(item: SystemSettingItem): string {
+  return SETTING_META[item.key]?.label ?? item.description ?? 'Cấu hình khác';
+}
+
+function withUnit(item: SystemSettingItem, value: string | number | boolean): string {
+  const unit = SETTING_META[item.key]?.unit;
+  return unit ? `${value} ${unit}` : String(value);
+}
+
+/** So theo giá trị chứ không theo chữ: "0.40" và 0.4 là một, nên không mời lưu lại. */
+function isChanged(item: SystemSettingItem, draft: string | undefined): boolean {
+  if (draft === undefined) return false;
+  const text = draft.trim();
+  return typeof item.value === 'number' ? text === '' || Number(text) !== item.value : text !== String(item.value);
+}
+
+function groupByCategory(items: SystemSettingItem[]): [string, SystemSettingItem[]][] {
+  const groups = new Map<string, SystemSettingItem[]>();
+  for (const item of items) {
+    const label = labelOf(SETTING_CATEGORY_LABELS, item.category);
+    groups.set(label, [...(groups.get(label) ?? []), item]);
+  }
+  return [...groups];
+}
+
+const serviceColumns: ColumnDef<ServiceComponentHealth, unknown>[] = [
+  {
+    id: 'name',
+    header: 'Thành phần',
+    cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+  },
+  {
+    id: 'status',
+    header: 'Trạng thái',
+    meta: { className: 'w-36' },
+    cell: ({ row }) => {
+      const { status } = row.original;
+      return (
+        <StatusTag
+          tone={status === 'UP' ? 'success' : status === 'DEGRADED' ? 'warning' : 'danger'}
+          label={status === 'UP' ? 'Hoạt động' : status === 'DEGRADED' ? 'Suy giảm' : 'Gián đoạn'}
+        />
+      );
+    },
+  },
+  {
+    id: 'latency',
+    header: 'Độ trễ',
+    meta: { align: 'right', className: 'w-28' },
+    cell: ({ row }) => `${row.original.latencyMs} ms`,
+  },
+  {
+    id: 'info',
+    header: 'Chi tiết',
+    cell: ({ row }) => <span className="text-muted">{row.original.detail}</span>,
+  },
+];
+
+const jobColumns: ColumnDef<BackgroundJobLogItem, unknown>[] = [
+  {
+    id: 'jobName',
+    header: 'Tên tác vụ',
+    cell: ({ row }) => labelOf(JOB_LABELS, row.original.jobName),
+  },
+  {
+    id: 'status',
+    header: 'Trạng thái',
+    meta: { className: 'w-36' },
+    cell: ({ row }) => {
+      const { status } = row.original;
+      return (
+        <StatusTag
+          tone={status === 'SUCCESS' ? 'success' : status === 'FAILED' ? 'danger' : 'warning'}
+          label={labelOf(JOB_STATUS_LABELS, status)}
+        />
+      );
+    },
+  },
+  {
+    id: 'processedCount',
+    header: 'Đã xử lý',
+    meta: { align: 'right', className: 'w-28' },
+    cell: ({ row }) => row.original.processedCount,
+  },
+  {
+    id: 'startedAt',
+    header: 'Bắt đầu',
+    cell: ({ row }) => <span className="text-muted">{formatDateTime(row.original.startedAt, true)}</span>,
+  },
+  {
+    id: 'finishedAt',
+    header: 'Kết thúc',
+    cell: ({ row }) => <span className="text-muted">{formatDateTime(row.original.finishedAt, true)}</span>,
+  },
+];
 
 export function SystemSettingsPage() {
   const { notify } = useToast();
@@ -62,8 +167,8 @@ export function SystemSettingsPage() {
   const handleRequestSave = (item: SystemSettingItem) => {
     const raw = (draftValues[item.key] ?? String(item.value)).trim();
     const parsed: string | number = typeof item.value === 'number' ? Number(raw) : raw;
-    if (typeof item.value === 'number' && Number.isNaN(parsed)) {
-      notify('Giá trị cấu hình phải là số hợp lệ.', 'warning');
+    if (raw === '' || Number.isNaN(parsed)) {
+      notify(raw === '' ? 'Vui lòng nhập giá trị trước khi lưu.' : 'Giá trị cấu hình phải là số hợp lệ.', 'warning');
       return;
     }
     setConfirmSave({ item, parsedValue: parsed });
@@ -73,23 +178,17 @@ export function SystemSettingsPage() {
     <RoleShell
       pageTitle="Cấu hình hệ thống"
       pageActions={
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              void settingsQuery.refetch();
-              void healthQuery.refetch();
-            }}
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Làm mới</span>
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => setConfirmRetention(true)}>
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Chạy dọn dẹp dữ liệu quá hạn</span>
-          </Button>
-        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            void settingsQuery.refetch();
+            void healthQuery.refetch();
+          }}
+        >
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          <span>Làm mới</span>
+        </Button>
       }
     >
       <div className="space-y-4">
@@ -109,51 +208,62 @@ export function SystemSettingsPage() {
           ) : settingsQuery.isError ? (
             <ErrorState message={extractUserError(settingsQuery.error).message} onRetry={() => void settingsQuery.refetch()} />
           ) : (
-            <div className="border border-line overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[13px]">
-                <thead>
-                  <tr className="border-b border-line bg-subtle text-[12px] text-muted">
-                    <th className="px-3 py-2.5 font-medium w-28">Nhóm</th>
-                    <th className="px-3 py-2.5 font-medium w-56">Khóa cấu hình</th>
-                    <th className="px-3 py-2.5 font-medium">Mô tả</th>
-                    <th className="px-3 py-2.5 font-medium w-44">Giá trị</th>
-                    <th className="px-3 py-2.5 font-medium w-24 text-right">Lưu</th>
+            <div className="max-w-[760px] border border-line relative overflow-x-auto">
+              <table className="w-full min-w-[560px] border-collapse text-[13px] text-ink">
+                <thead className="border-b border-line bg-subtle text-left text-[12px] text-muted">
+                  <tr>
+                    <th scope="col" className="h-[40px] px-3 font-medium">
+                      Cài đặt
+                    </th>
+                    <th scope="col" className="h-[40px] w-[232px] px-3 font-medium">
+                      Giá trị
+                    </th>
+                    <th scope="col" className="h-[40px] w-[88px] px-3 font-medium">
+                      <span className="sr-only">Thao tác</span>
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-line">
-                  {(settingsQuery.data ?? []).map((item) => {
-                    const currentDraft = draftValues[item.key] ?? String(item.value);
-                    const dirty = currentDraft !== String(item.value);
-                    return (
-                      <tr key={item.key}>
-                        <td className="px-3 py-2.5">
-                          <StatusTag tone="neutral" label={item.category} />
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[12px] text-ink">{item.key}</td>
-                        <td className="px-3 py-2.5 text-[12px] text-muted">{item.description ?? '—'}</td>
-                        <td className="px-3 py-2.5">
-                          <Input
-                            aria-label={`Giá trị cho ${item.key}`}
-                            value={currentDraft}
-                            onChange={(e) =>
-                              setDraftValues((prev) => ({ ...prev, [item.key]: e.target.value }))
-                            }
-                          />
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <Button
-                            variant={dirty ? 'primary' : 'secondary'}
-                            size="sm"
-                            disabled={!dirty}
-                            onClick={() => handleRequestSave(item)}
-                          >
-                            Lưu
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
+                {groupByCategory(settingsQuery.data ?? []).map(([category, items]) => (
+                  <tbody key={category} className="border-b border-line last:border-b-0">
+                    <tr>
+                      <th scope="rowgroup" colSpan={3} className="h-[40px] px-3 text-left font-semibold">
+                        {category}
+                      </th>
+                    </tr>
+                    {items.map((item) => {
+                      const label = settingLabel(item);
+                      const unit = SETTING_META[item.key]?.unit;
+                      const isNumber = typeof item.value === 'number';
+                      return (
+                        <tr key={item.key} className="border-t border-line hover:bg-subtle transition-colors">
+                          <td className="h-[46px] px-3">
+                            <span title={item.key}>{label}</span>
+                          </td>
+                          <td className="h-[46px] px-3">
+                            <div className="flex items-center gap-2">
+                              <Input
+                                aria-label={`Giá trị cho ${label}`}
+                                className={isNumber ? 'w-[112px] text-right tabular-nums' : undefined}
+                                value={draftValues[item.key] ?? String(item.value)}
+                                onChange={(e) =>
+                                  setDraftValues((prev) => ({ ...prev, [item.key]: e.target.value }))
+                                }
+                              />
+                              {unit ? <span className="text-muted">{unit}</span> : null}
+                            </div>
+                          </td>
+                          <td className="h-[46px] px-3 text-right">
+                            {isChanged(item, draftValues[item.key]) ? (
+                              <Button variant="primary" size="sm" onClick={() => handleRequestSave(item)}>
+                                Lưu
+                              </Button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                ))}
               </table>
             </div>
           )
@@ -168,86 +278,31 @@ export function SystemSettingsPage() {
           ) : (
             <div className="space-y-5">
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[13px]">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[13px]">
                   <span className="font-semibold text-ink">Trạng thái dịch vụ lõi</span>
-                  <span className="text-[12px] text-muted tabular-nums">
-                    Cập nhật: {new Date(healthQuery.data.checkedAt).toLocaleString('vi-VN')}
+                  <span className="text-[12px] leading-4 text-muted tabular-nums">
+                    Cập nhật: {formatDateTime(healthQuery.data.checkedAt, true)}
                   </span>
                 </div>
-                <div className="border border-line overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[13px]">
-                    <thead>
-                      <tr className="border-b border-line bg-subtle text-[12px] text-muted">
-                        <th className="px-3 py-2 font-medium">Thành phần</th>
-                        <th className="px-3 py-2 font-medium w-32">Trạng thái</th>
-                        <th className="px-3 py-2 font-medium w-28 text-right">Độ trễ</th>
-                        <th className="px-3 py-2 font-medium">Chi tiết</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {healthQuery.data.services.map((svc) => (
-                        <tr key={svc.name}>
-                          <td className="px-3 py-2.5 font-medium text-ink">{svc.name}</td>
-                          <td className="px-3 py-2.5">
-                            <StatusTag
-                              tone={svc.status === 'UP' ? 'success' : svc.status === 'DEGRADED' ? 'warning' : 'danger'}
-                              label={svc.status === 'UP' ? 'Hoạt động' : svc.status === 'DEGRADED' ? 'Suy giảm' : 'Gián đoạn'}
-                            />
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono text-[12px] tabular-nums">
-                            {svc.latencyMs} ms
-                          </td>
-                          <td className="px-3 py-2.5 text-[12px] text-muted">{svc.detail}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable columns={serviceColumns} data={healthQuery.data.services} getRowId={(svc) => svc.name} />
               </div>
 
               <div className="space-y-2">
-                <div className="text-[13px] font-semibold text-ink">Lịch sử tác vụ nền (Retention & Auto-submit)</div>
-                <div className="border border-line overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[12px]">
-                    <thead>
-                      <tr className="border-b border-line bg-subtle text-muted">
-                        <th className="px-3 py-2 font-medium">Tên tác vụ</th>
-                        <th className="px-3 py-2 font-medium w-28">Trạng thái</th>
-                        <th className="px-3 py-2 font-medium w-24 text-right">Đã xử lý</th>
-                        <th className="px-3 py-2 font-medium">Bắt đầu</th>
-                        <th className="px-3 py-2 font-medium">Kết thúc</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {healthQuery.data.recentJobs.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-3 py-5 text-center text-muted">
-                            Chưa có lượt chạy tác vụ nền nào.
-                          </td>
-                        </tr>
-                      ) : (
-                        healthQuery.data.recentJobs.map((j) => (
-                          <tr key={j.id}>
-                            <td className="px-3 py-2 font-mono text-ink">{j.jobName}</td>
-                            <td className="px-3 py-2">
-                              <StatusTag
-                                tone={j.status === 'SUCCESS' ? 'success' : j.status === 'FAILED' ? 'danger' : 'warning'}
-                                label={j.status}
-                              />
-                            </td>
-                            <td className="px-3 py-2 text-right tabular-nums">{j.processedCount}</td>
-                            <td className="px-3 py-2 text-muted tabular-nums">
-                              {new Date(j.startedAt).toLocaleString('vi-VN')}
-                            </td>
-                            <td className="px-3 py-2 text-muted tabular-nums">
-                              {j.finishedAt ? new Date(j.finishedAt).toLocaleString('vi-VN') : '—'}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-ink">
+                    Lịch sử tác vụ nền
+                  </span>
+                  <Button variant="secondary" size="sm" onClick={() => setConfirmRetention(true)}>
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Chạy dọn dẹp dữ liệu quá hạn</span>
+                  </Button>
                 </div>
+                <DataTable
+                  columns={jobColumns}
+                  data={healthQuery.data.recentJobs}
+                  getRowId={(job) => job.id}
+                  emptyMessage="Chưa có lượt chạy tác vụ nền nào."
+                />
               </div>
             </div>
           )
@@ -258,8 +313,12 @@ export function SystemSettingsPage() {
       <ConfirmActionDialog
         open={Boolean(confirmSave)}
         onClose={() => setConfirmSave(null)}
-        title={`Cập nhật ${confirmSave?.item.key ?? ''}`}
-        consequence={`Giá trị sẽ thay đổi từ "${confirmSave?.item.value ?? ''}" sang "${confirmSave?.parsedValue ?? ''}" và được ghi vào nhật ký kiểm toán.`}
+        title={confirmSave ? `Cập nhật "${settingLabel(confirmSave.item)}"` : ''}
+        consequence={
+          confirmSave
+            ? `Giá trị sẽ thay đổi từ "${withUnit(confirmSave.item, confirmSave.item.value)}" sang "${withUnit(confirmSave.item, confirmSave.parsedValue)}" và được ghi vào nhật ký kiểm toán.`
+            : ''
+        }
         confirmLabel="Xác nhận lưu"
         tone="warning"
         loading={updateMutation.isPending}
@@ -274,8 +333,8 @@ export function SystemSettingsPage() {
       <ConfirmActionDialog
         open={confirmRetention}
         onClose={() => setConfirmRetention(false)}
-        title="Chạy dọn dẹp dữ liệu quá hạn (Luật BVDLCN 2025)"
-        consequence="Hệ thống sẽ xóa vĩnh viễn các ảnh bằng chứng quá thời hạn lưu trữ trên MinIO và xóa vector sinh trắc học đã hết hạn hoặc bị thu hồi đồng ý."
+        title="Dọn dẹp dữ liệu quá hạn"
+        consequence="Ảnh bằng chứng quá hạn lưu và khuôn mặt mẫu đã hết hạn hoặc bị thu hồi đồng ý sẽ bị xóa vĩnh viễn, không thể khôi phục."
         confirmLabel="Thực thi ngay"
         tone="danger"
         loading={retentionMutation.isPending}

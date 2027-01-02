@@ -164,7 +164,12 @@ public class AiFaceClient {
             String modelName,
             String modelVersion,
             int latencyMs
-    ) {}
+    ) {
+        /** Frames nobody can read are judged like a picture that is too poor. */
+        public static AiVerifyLivenessResponse unreadable(int latencyMs) {
+            return new AiVerifyLivenessResponse(null, "VERIFY_LIVENESS", "LOW_QUALITY", false, 0, 0, null, null, null, null, latencyMs);
+        }
+    }
 
     public record AiHeadPose(
             double yaw,
@@ -196,6 +201,9 @@ public class AiFaceClient {
         }
 
         public int getHttpStatus() { return httpStatus; }
+
+        /** The service works, but what it was sent is not a picture. */
+        public boolean isUnreadableImage() { return httpStatus == 400 || httpStatus == 422; }
         public String getErrorCode() { return errorCode; }
     }
 

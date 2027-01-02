@@ -20,6 +20,9 @@ export interface AttemptState {
   deadlineAt: string | null;
   remainingSeconds: number;
   duplicateDeviceDetected: boolean;
+  sessionStartsAt: string;
+  reverifyRequestedAt: string | null;
+  reverifyReason: string | null;
 }
 
 export interface WorkspaceOption {
@@ -119,7 +122,10 @@ export const pendingAnswerQueue = {
     const current = this.load(attemptId);
     // Keep latest selection per question in the pending queue while preserving order
     const filtered = current.filter((item) => item.examVersionQuestionId !== op.examVersionQuestionId);
-    const next = [...filtered, op].slice(-MAX_PENDING_OPS);
+    // The replaced operation may have reached the server without us knowing, so the version we expected
+    // is no longer certain. Sending it would make the server reject the student's own newest choice.
+    const latest = filtered.length < current.length ? { ...op, expectedAnswerVersion: undefined } : op;
+    const next = [...filtered, latest].slice(-MAX_PENDING_OPS);
     try {
       localStorage.setItem(QUEUE_PREFIX + attemptId, JSON.stringify(next));
     } catch {
@@ -178,6 +184,8 @@ export const attemptsApi = {
     serverNow: string;
     deadlineAt: string | null;
     remainingSeconds: number;
+    reverifyRequestedAt: string | null;
+    reverifyReason: string | null;
   }> {
     return (await http.post(`/attempts/${attemptId}/heartbeat`)).data;
   },

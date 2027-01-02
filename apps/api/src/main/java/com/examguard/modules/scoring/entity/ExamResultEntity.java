@@ -1,12 +1,15 @@
 package com.examguard.modules.scoring.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
+/** Only changed columns are written, so publishing or hiding a score never undoes a concurrent re-grading. */
 @Entity
+@DynamicUpdate
 @Table(name = "exam_results")
 public class ExamResultEntity {
 

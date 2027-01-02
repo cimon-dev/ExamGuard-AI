@@ -90,6 +90,7 @@ test.describe('Phase 4 E2E — Question Bank, Blueprint Exam & Immutable Version
       buffer: TINY_PNG,
     });
     await drawer1.getByRole('button', { name: 'Tạo câu hỏi' }).click();
+    await expect(drawer1).toBeHidden();
     await expect(page.getByText(q1Original)).toBeVisible();
     await expect(page.getByText('1 ảnh')).toBeVisible();
 
@@ -158,6 +159,8 @@ test.describe('Phase 4 E2E — Question Bank, Blueprint Exam & Immutable Version
     const editQDrawer = page.getByRole('dialog');
     await editQDrawer.getByLabel('Nội dung câu hỏi').fill(q1Edited);
     await editQDrawer.getByRole('button', { name: 'Lưu phiên bản mới' }).click();
+    // The textarea already holds the new text, so wait for the save itself before leaving the page
+    await expect(editQDrawer).toBeHidden();
     await expect(page.getByText(q1Edited)).toBeVisible();
 
     // 7. Return to Exam Detail -> verify v1 snapshot STILL holds q1Original (100% immutable!)

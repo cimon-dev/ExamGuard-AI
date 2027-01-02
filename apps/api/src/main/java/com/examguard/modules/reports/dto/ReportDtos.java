@@ -28,7 +28,7 @@ public final class ReportDtos {
             BigDecimal maxPoints,
             int answeredCount,
             int correctCount,
-            double difficultyIndex, // correctCount / answeredCount (0..1)
+            double difficultyIndex, // correct answers / counted attempts that had the question (0..1)
             List<OptionSelectionStat> optionStats
     ) {}
 

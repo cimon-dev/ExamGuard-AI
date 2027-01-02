@@ -29,7 +29,7 @@ export interface SessionStudentItem {
   username: string;
   fullName: string;
   studentCode: string | null;
-  accessStatus: 'ALLOWED' | 'REMOVED' | 'RETAKE_GRANTED';
+  accessStatus: 'ALLOWED' | 'LOCKED' | 'REMOVED' | 'RETAKE_GRANTED';
   assignedVariantCode: string;
   assignedAt: string;
   latestAttemptId: string | null;
@@ -68,12 +68,17 @@ export interface StudentSessionCardItem {
   endsAt: string;
   durationMinutes: number;
   sessionStatus: SessionStatus;
+  accessStatus: SessionStudentItem['accessStatus'];
   assignedVariantCode: string;
   requireFaceVerification: boolean;
   requireLiveness: boolean;
   latestAttemptId: string | null;
   latestAttemptStatus: string | null;
   latestSubmittedAt: string | null;
+  /** Lượt đã nộp gần nhất, kể cả khi thí sinh đã vào thêm lượt khác. */
+  latestSubmittedAttemptId: string | null;
+  /** Còn lượt đang làm dở hoặc còn được vào thi. */
+  attemptAvailable: boolean;
 }
 
 export interface SessionQuestionRef {
@@ -121,7 +126,8 @@ export interface ResultRevisionItem {
   newScore: number;
   adjustmentType: string;
   reason: string;
-  changedBy: string;
+  /** null = re-graded by the server after an automatic submission */
+  changedBy: string | null;
   createdAt: string;
 }
 

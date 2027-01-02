@@ -7,11 +7,13 @@ import com.examguard.modules.audit.service.AuditService;
 import com.examguard.modules.attempts.entity.ExamAttemptEntity;
 import com.examguard.modules.attempts.repository.ExamAttemptRepository;
 import com.examguard.modules.attempts.service.AttemptCommandService;
+import com.examguard.modules.attempts.service.CountedAttempts;
 import com.examguard.modules.exams.entity.ExamPolicyEntity;
 import com.examguard.modules.exams.entity.ExamVersionEntity;
 import com.examguard.modules.exams.repository.ExamPolicyRepository;
 import com.examguard.modules.exams.repository.ExamVersionQuestionRepository;
 import com.examguard.modules.exams.repository.ExamVersionRepository;
+import com.examguard.modules.exams.service.ExamAccessGuard;
 import com.examguard.modules.organization.entity.ClassStudentEntity;
 import com.examguard.modules.organization.repository.ClassStudentRepository;
 import com.examguard.modules.scoring.service.ScoringService;
@@ -25,6 +27,8 @@ import com.examguard.security.SecurityUtils;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -59,6 +63,8 @@ public class ExamSessionService {
     private final ExamAttemptRepository attemptRepository;
     private final ClassStudentRepository classStudentRepository;
     private final UserRepository userRepository;
+    private final SessionAccessGuard sessionAccessGuard;
+    private final ExamAccessGuard examAccessGuard;
     private final AttemptCommandService attemptCommandService;
     private final ScoringService scoringService;
     private final AuditService auditService;
@@ -75,6 +81,8 @@ public class ExamSessionService {
             ExamAttemptRepository attemptRepository,
             ClassStudentRepository classStudentRepository,
             UserRepository userRepository,
+            SessionAccessGuard sessionAccessGuard,
+            ExamAccessGuard examAccessGuard,
             AttemptCommandService attemptCommandService,
             ScoringService scoringService,
             AuditService auditService,
@@ -90,6 +98,8 @@ public class ExamSessionService {
         this.attemptRepository = attemptRepository;
         this.classStudentRepository = classStudentRepository;
         this.userRepository = userRepository;
+        this.sessionAccessGuard = sessionAccessGuard;
+        this.examAccessGuard = examAccessGuard;
         this.attemptCommandService = attemptCommandService;
         this.scoringService = scoringService;
         this.auditService = auditService;
@@ -102,9 +112,19 @@ public class ExamSessionService {
         int safePage = Math.max(page, 0);
         String cleanStatus = trimToNull(status);
         String cleanQ = trimToNull(q);
+        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
 
         Specification<ExamSessionEntity> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (!actor.hasRole("ADMIN")) {
+                Subquery<Integer> assigned = query.subquery(Integer.class);
+                Root<ExamSessionProctorEntity> proctor = assigned.from(ExamSessionProctorEntity.class);
+                assigned.select(cb.literal(1)).where(
+                        cb.equal(proctor.get("sessionId"), root.get("id")),
+                        cb.equal(proctor.get("userId"), actor.userId())
+                );
+                predicates.add(cb.or(cb.equal(root.get("createdBy"), actor.userId()), cb.exists(assigned)));
+            }
             if (cleanStatus != null) {
                 predicates.add(cb.equal(root.get("status"), cleanStatus.toUpperCase(Locale.ROOT)));
             }
@@ -125,6 +145,12 @@ public class ExamSessionService {
     @Transactional(readOnly = true)
     public SessionDetailResponse getSessionDetail(UUID sessionId) {
         ExamSessionEntity session = findSessionOrThrow(sessionId);
+        sessionAccessGuard.enforceView(SecurityUtils.requirePrincipal(), sessionId);
+        return buildSessionDetail(session);
+    }
+
+    private SessionDetailResponse buildSessionDetail(ExamSessionEntity session) {
+        UUID sessionId = session.getId();
         List<ExamSessionStudentEntity> students = sessionStudentRepository.findBySessionIdOrderByAssignedAtAsc(sessionId);
         List<ExamSessionProctorEntity> proctors = sessionProctorRepository.findBySessionIdOrderByAssignedAtAsc(sessionId);
         List<ExamSessionPolicyVersionEntity> policyVersions = policyVersionRepository.findBySessionIdOrderByVersionNoDesc(sessionId);
@@ -200,6 +226,7 @@ public class ExamSessionService {
         }
 
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
+        examAccessGuard.enforceVersionUsable(actor, examVer);
         Instant now = Instant.now();
 
         ExamSessionEntity session = new ExamSessionEntity();
@@ -264,12 +291,12 @@ public class ExamSessionService {
                 "examVersionId", examVer.getId().toString(),
                 "enrolledStudents", toEnroll.size()
         ));
-        return getSessionDetail(session.getId());
+        return buildSessionDetail(session);
     }
 
     @Transactional
     public SessionDetailResponse assignStudents(UUID sessionId, AssignStudentsRequest req) {
-        ExamSessionEntity session = findSessionOrThrow(sessionId);
+        ExamSessionEntity session = findManagedSessionOrThrow(sessionId);
         Set<UUID> studentIds = new LinkedHashSet<>();
         if (req.classId() != null) {
             for (ClassStudentEntity cs : classStudentRepository.findByIdClassIdAndStatusOrderByEnrolledAtAsc(req.classId(), "ACTIVE")) {
@@ -282,23 +309,26 @@ public class ExamSessionService {
         enrollStudentsInternal(session, new ArrayList<>(studentIds), Instant.now());
         auditService.record("SESSION_ASSIGN_STUDENTS", "EXAM_SESSION", sessionId.toString(), null, null,
                 Map.of("count", studentIds.size()));
-        return getSessionDetail(sessionId);
+        return buildSessionDetail(session);
     }
 
     @Transactional
     public void removeStudent(UUID sessionId, UUID studentId) {
+        findManagedSessionOrThrow(sessionId);
+        attemptRepository.lockEntry(sessionId, studentId);
         ExamSessionStudentEntity entity = sessionStudentRepository.findBySessionIdAndStudentId(sessionId, studentId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Student not enrolled in session"));
+        String previousStatus = entity.getAccessStatus();
         entity.setAccessStatus("REMOVED");
         sessionStudentRepository.save(entity);
         auditService.record("SESSION_REMOVE_STUDENT", "EXAM_SESSION", sessionId.toString(), null,
-                Map.of("studentId", studentId.toString(), "accessStatus", "ALLOWED"),
+                Map.of("studentId", studentId.toString(), "accessStatus", previousStatus),
                 Map.of("studentId", studentId.toString(), "accessStatus", "REMOVED"));
     }
 
     @Transactional
     public SessionDetailResponse assignProctor(UUID sessionId, AssignProctorRequest req) {
-        findSessionOrThrow(sessionId);
+        ExamSessionEntity session = findManagedSessionOrThrow(sessionId);
         if (!userRepository.existsById(req.userId())) {
             throw new AppException(ErrorCode.RESOURCE_NOT_FOUND, "User not found");
         }
@@ -306,7 +336,9 @@ public class ExamSessionService {
         if (!Set.of("TEACHER", "PROCTOR").contains(roleType)) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, "Invalid roleType");
         }
-        ExamSessionProctorEntity entity = sessionProctorRepository.findBySessionIdAndUserId(sessionId, req.userId())
+        Optional<ExamSessionProctorEntity> existing = sessionProctorRepository.findBySessionIdAndUserId(sessionId, req.userId());
+        Map<String, Object> before = existing.map(ExamSessionService::assignmentSnapshot).orElse(null);
+        ExamSessionProctorEntity entity = existing
                 .orElseGet(() -> {
                     ExamSessionProctorEntity p = new ExamSessionProctorEntity();
                     p.setId(UUID.randomUUID());
@@ -319,14 +351,23 @@ public class ExamSessionService {
         entity.setCanExtendTime(req.canExtendTime());
         entity.setCanPauseResume(req.canPauseResume());
         sessionProctorRepository.save(entity);
-        auditService.record("SESSION_ASSIGN_PROCTOR", "EXAM_SESSION", sessionId.toString(), null, null,
-                Map.of("userId", req.userId().toString(), "roleType", roleType));
-        return getSessionDetail(sessionId);
+        auditService.record("SESSION_ASSIGN_PROCTOR", "EXAM_SESSION", sessionId.toString(), null,
+                before, assignmentSnapshot(entity));
+        return buildSessionDetail(session);
+    }
+
+    /** The role and both flags decide what this person may do in the session, so the audit log keeps all three. */
+    private static Map<String, Object> assignmentSnapshot(ExamSessionProctorEntity assignment) {
+        return Map.of(
+                "userId", assignment.getUserId().toString(),
+                "roleType", assignment.getRoleType(),
+                "canExtendTime", assignment.isCanExtendTime(),
+                "canPauseResume", assignment.isCanPauseResume());
     }
 
     @Transactional
     public SessionDetailResponse updatePolicy(UUID sessionId, UpdateSessionPolicyRequest req) {
-        ExamSessionEntity session = findSessionOrThrow(sessionId);
+        ExamSessionEntity session = findManagedSessionOrThrow(sessionId);
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
 
         ExamSessionPolicyVersionEntity current = policyVersionRepository
@@ -356,12 +397,13 @@ public class ExamSessionService {
 
         auditService.record("SESSION_POLICY_UPDATE", "EXAM_SESSION", sessionId.toString(), req.reason().trim(),
                 beforeMap, afterMap);
-        return getSessionDetail(sessionId);
+        return buildSessionDetail(session);
     }
 
     @Transactional
     public SessionSummaryResponse transitionStatus(UUID sessionId, TransitionSessionRequest req) {
-        ExamSessionEntity session = findSessionOrThrow(sessionId);
+        sessionRepository.lockStatus(sessionId.toString());
+        ExamSessionEntity session = findManagedSessionOrThrow(sessionId);
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
 
         String fromStatus = session.getStatus();
@@ -458,12 +500,15 @@ public class ExamSessionService {
                     s.getEndsAt(),
                     s.getDurationMinutes(),
                     s.getStatus(),
+                    enr.getAccessStatus(),
                     enr.getAssignedVariantCode(),
                     requireFace,
                     requireLiveness,
                     latest != null ? latest.getId() : null,
                     latest != null ? latest.getStatus() : null,
-                    latest != null ? latest.getSubmittedAt() : null
+                    latest != null ? latest.getSubmittedAt() : null,
+                    myAttempts.stream().filter(CountedAttempts::isSubmitted).findFirst().map(ExamAttemptEntity::getId).orElse(null),
+                    isAttemptAvailable(s, enr, myAttempts)
             ));
         }
         return items;
@@ -472,6 +517,16 @@ public class ExamSessionService {
     // =========================================================================
     // INTERNAL HELPERS
     // =========================================================================
+
+    private static boolean isAttemptAvailable(ExamSessionEntity session, ExamSessionStudentEntity enrollment, List<ExamAttemptEntity> newestFirst) {
+        if ("LOCKED".equals(enrollment.getAccessStatus())) return false;
+        String latest = newestFirst.isEmpty() ? null : newestFirst.get(0).getStatus();
+        if (latest != null && AttemptCommandService.IN_EXAM_STATES.contains(latest)) return true;
+        if (Instant.now().isAfter(session.getEndsAt())) return false; // Nothing can be started any more.
+        return latest != null && AttemptCommandService.ACTIVE_STATES.contains(latest)
+                || CountedAttempts.used(newestFirst) < session.getMaxAttempts()
+                || "RETAKE_GRANTED".equals(enrollment.getAccessStatus());
+    }
 
     private void enrollStudentsInternal(ExamSessionEntity session, List<UUID> studentIds, Instant now) {
         List<String> variants = evqRepository
@@ -568,6 +623,12 @@ public class ExamSessionService {
                 s.getCreatedBy(),
                 s.getCreatedAt()
         );
+    }
+
+    private ExamSessionEntity findManagedSessionOrThrow(UUID id) {
+        ExamSessionEntity session = findSessionOrThrow(id);
+        sessionAccessGuard.enforceManage(SecurityUtils.requirePrincipal(), id);
+        return session;
     }
 
     private ExamSessionEntity findSessionOrThrow(UUID id) {

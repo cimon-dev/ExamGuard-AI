@@ -115,3 +115,17 @@
 64. `report_exports` (`id`, `report_type` [`EXAM_RESULTS`,`PROCTORING_SUMMARY`,`RECOVERY_REPORT`,`AUDIT_EXPORT`], `filters_json JSONB`, `format` [`CSV`,`XLSX`,`PDF`], `status` [`PENDING`,`READY`,`FAILED`], `object_key`, `requested_by FK`, `created_at`, `completed_at`)
 65. `background_job_logs` (`id`, `job_name`, `started_at`, `finished_at`, `status` [`RUNNING`,`SUCCESS`,`FAILED`], `processed_count`, `summary_json JSONB`, `error_code`)
 
+---
+
+### Migration `V7__attempt_integrity.sql` (toàn vẹn lượt thi)
+
+- `exam_session_students`: thêm trạng thái `LOCKED` (khóa tạm, mở lại được) và cột `status_before_lock`; `REMOVED` chỉ còn nghĩa là đã gỡ khỏi ca.
+- `exam_attempts`: thêm `reverify_requested_at`, `reverify_reason` cho yêu cầu xác thực lại giữa giờ.
+- `attempt_interventions.action_type`: thêm `CONFIRM_IDENTITY` khi giám thị xác nhận danh tính trực tiếp.
+- `result_revisions.adjustment_type`: thêm `RESUBMISSION` khi bài đã mở lại được nộp và chấm lại; `changed_by` được phép `NULL` khi hệ thống tự nộp.
+- Bảng mới `session_grading_adjustments`: sửa điểm do câu hỏi lỗi gắn với ca thi, áp dụng cả cho bài nộp sau.
+
+### Migration `V8__retake_and_pause_origin.sql` (lượt thi lại, nguồn gốc tạm dừng)
+
+- `exam_attempts.paused_with_session`: `TRUE` khi bị dừng cùng cả ca, `FALSE` khi giám thị dừng riêng thí sinh. Tiếp tục ca chỉ mở lại các lượt `TRUE`.
+- `RETAKE_GRANTED` được dùng hết ngay khi thí sinh vào lượt thi lại (về `ALLOWED`); dữ liệu cũ đã dùng quyền này được chuyển tương ứng.

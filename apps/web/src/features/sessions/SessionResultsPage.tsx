@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { ArrowLeft, CheckCircle2, History, Wrench } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { CheckCircle2, History, Wrench } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
   Button,
@@ -17,14 +17,20 @@ import {
   LoadingState,
   Select,
   StatusTag,
+  SummaryStrip,
   useToast,
 } from '@/components/ui';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime } from '@/lib/format';
 import { sessionsApi, type ResultSummaryItem } from './sessions.api';
+
+const SUBMISSION_TYPE_LABELS: Record<string, string> = {
+  AUTO_TIMEOUT: 'Tự động hết giờ',
+  FORCE_SUBMIT: 'Giám thị thu bài',
+};
 
 export function SessionResultsPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
-  const navigate = useNavigate();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -69,7 +75,12 @@ export function SessionResultsPage() {
         reason: recalcReason.trim(),
       }),
     onSuccess: (res) => {
-      notify(`Đã tính lại điểm cho ${res.affectedResults} bài thi và lưu lịch sử điều chỉnh.`, 'success');
+      notify(
+        res.affectedResults === 0
+          ? 'Đã lưu điều chỉnh. Các bài nộp sau sẽ được chấm theo cách này.'
+          : `Đã tính lại điểm cho ${res.affectedResults} bài thi và lưu lịch sử điều chỉnh.`,
+        'success',
+      );
       setRecalcOpen(false);
       setRecalcReason('');
       void queryClient.invalidateQueries({ queryKey: ['session-results', sessionId] });
@@ -89,8 +100,8 @@ export function SessionResultsPage() {
         header: 'Thí sinh',
         cell: ({ row }) => (
           <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.fullName}</div>
-            <div className="text-[11px] text-muted">
+            <div className="font-medium">{row.original.fullName}</div>
+            <div className="text-[12px] leading-4 text-muted">
               {row.original.username} {row.original.studentCode ? `· ${row.original.studentCode}` : ''}
             </div>
           </div>
@@ -100,21 +111,23 @@ export function SessionResultsPage() {
         accessorKey: 'submissionType',
         header: 'Hình thức nộp',
         cell: ({ row }) => (
-          <span className="text-[13px]">
-            {row.original.submissionType === 'AUTO_TIMEOUT' ? 'Tự động hết giờ' : 'Nộp thủ công'}
+          <span>
+            {SUBMISSION_TYPE_LABELS[row.original.submissionType ?? ''] ?? 'Tự nộp'}
           </span>
         ),
       },
       {
         accessorKey: 'rawScore',
         header: 'Điểm gốc',
-        cell: ({ row }) => <span className="tabular-nums text-[13px] text-muted">{row.original.rawScore}</span>,
+        meta: { align: 'right' },
+        cell: ({ row }) => <span className="text-muted">{row.original.rawScore}</span>,
       },
       {
         accessorKey: 'finalScore',
         header: 'Điểm cuối',
+        meta: { align: 'right', className: 'whitespace-nowrap' },
         cell: ({ row }) => (
-          <span className="tabular-nums text-[13px] font-semibold text-ink">
+          <span className="font-semibold">
             {row.original.finalScore} / {row.original.maxScore}
           </span>
         ),
@@ -144,10 +157,15 @@ export function SessionResultsPage() {
         header: 'Điều chỉnh',
         cell: ({ row }) => (
           <div className="flex items-center gap-2">
-            <span className="tabular-nums text-[12px] text-muted">v{row.original.currentRevisionNo}</span>
+            <span className="text-[12px] text-muted">v{row.original.currentRevisionNo}</span>
             {row.original.currentRevisionNo > 1 ? (
-              <Button variant="ghost" size="sm" onClick={() => setRevisionsResultId(row.original.resultId)}>
-                <History className="h-3.5 w-3.5" aria-hidden="true" />
+              <Button
+                variant="ghost"
+                size="row"
+                aria-label="Lịch sử điều chỉnh"
+                onClick={() => setRevisionsResultId(row.original.resultId)}
+              >
+                <History className="h-4 w-4" aria-hidden="true" />
               </Button>
             ) : null}
           </div>
@@ -159,7 +177,7 @@ export function SessionResultsPage() {
 
   if (resultsQuery.isLoading) {
     return (
-      <RoleShell pageTitle="Kết quả ca thi">
+      <RoleShell pageTitle="Kết quả ca thi" back="/teacher/sessions">
         <LoadingState message="Đang tải bảng điểm..." />
       </RoleShell>
     );
@@ -167,7 +185,7 @@ export function SessionResultsPage() {
 
   if (resultsQuery.error || !resultsQuery.data) {
     return (
-      <RoleShell pageTitle="Kết quả ca thi">
+      <RoleShell pageTitle="Kết quả ca thi" back="/teacher/sessions">
         <ErrorState
           message={resultsQuery.error ? extractUserError(resultsQuery.error).message : 'Không tải được bảng điểm.'}
           onRetry={() => void resultsQuery.refetch()}
@@ -181,12 +199,10 @@ export function SessionResultsPage() {
   return (
     <RoleShell
       pageTitle={`Kết quả — ${data.sessionCode}`}
+      titleMeta={data.sessionTitle}
+      back="/teacher/sessions"
       pageActions={
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => navigate('/teacher/sessions')}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Danh sách ca</span>
-          </Button>
+        <>
           <Button
             variant="secondary"
             size="sm"
@@ -205,22 +221,17 @@ export function SessionResultsPage() {
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
             <span>Công bố điểm</span>
           </Button>
-        </div>
+        </>
       }
     >
-      {/* Compact 1-line summary bar */}
-      <div className="mb-4 flex flex-wrap items-center gap-6 border border-line bg-page px-4 py-2.5 text-[13px]">
-        <span className="font-medium text-ink">{data.sessionTitle}</span>
-        <span className="tabular-nums text-muted">
-          Tổng bài đã chấm: <strong className="text-ink">{data.totalResults}</strong>
-        </span>
-        <span className="tabular-nums text-muted">
-          Đã công bố: <strong className="text-ink">{data.publishedCount}/{data.totalResults}</strong>
-        </span>
-        <span className="tabular-nums text-muted">
-          Điểm trung bình: <strong className="text-ink">{data.averageScore}</strong>
-        </span>
-      </div>
+      <SummaryStrip
+        className="mb-4"
+        items={[
+          { label: 'Tổng bài đã chấm', value: data.totalResults },
+          { label: 'Đã công bố', value: `${data.publishedCount}/${data.totalResults}` },
+          { label: 'Điểm trung bình', value: data.averageScore },
+        ]}
+      />
 
       {/* Results Table */}
       <DataTable
@@ -325,15 +336,13 @@ export function SessionResultsPage() {
         onClose={() => setRevisionsResultId(null)}
         title="Lịch sử điều chỉnh điểm"
       >
-        {revisionsQuery.isLoading ? (
-          <div className="py-6 text-center text-[13px] text-muted">Đang tải lịch sử...</div>
-        ) : (
+        {revisionsQuery.data ? (
           <div className="space-y-2">
-            {(revisionsQuery.data ?? []).map((rev) => (
+            {revisionsQuery.data.map((rev) => (
               <div key={rev.id} className="border border-line bg-page p-3 text-[13px] space-y-1">
                 <div className="flex justify-between">
                   <span className="font-medium">Phiên bản v{rev.revisionNo}</span>
-                  <span className="tabular-nums text-muted">{new Date(rev.createdAt).toLocaleString('vi-VN')}</span>
+                  <span className="tabular-nums text-muted">{formatDateTime(rev.createdAt)}</span>
                 </div>
                 <div className="tabular-nums">
                   Điểm: <span className="text-muted">{rev.previousScore}</span> → <strong className="text-ink">{rev.newScore}</strong>
@@ -342,6 +351,14 @@ export function SessionResultsPage() {
               </div>
             ))}
           </div>
+        ) : revisionsQuery.isError ? (
+          <ErrorState
+            bare
+            message={extractUserError(revisionsQuery.error).message}
+            onRetry={() => void revisionsQuery.refetch()}
+          />
+        ) : (
+          <LoadingState bare message="Đang tải lịch sử..." />
         )}
       </Drawer>
     </RoleShell>

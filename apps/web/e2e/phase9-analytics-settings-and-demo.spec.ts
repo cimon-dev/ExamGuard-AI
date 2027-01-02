@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ISSUED_PASSWORD, setOwnPassword } from './accounts';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost';
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR;
@@ -45,10 +46,11 @@ test.describe('Phase 9 E2E — Analytics (3-Layer Proctoring & Recovery), Export
         email: `${studentUsername}@examguard.local`,
         fullName: `Thí sinh P9 ${suffix}`,
         studentOrStaffCode: `SV9${suffix}`,
-        password: pass,
+        password: ISSUED_PASSWORD,
         roleCodes: ['STUDENT'],
       },
     })).json()) as { id: string }).id;
+    await setOwnPassword(request, BASE_URL, studentUsername, pass);
 
     const policyId = ((await (await request.post(`${BASE_URL}/api/v1/exam-policies`, {
       headers: auth,
@@ -187,25 +189,25 @@ test.describe('Phase 9 E2E — Analytics (3-Layer Proctoring & Recovery), Export
 
     // Switch to 3-layer Proctoring tab & Recovery tab
     await page.getByRole('tab', { name: 'Giám sát (3 lớp)' }).click();
-    await expect(page.getByText('Lớp 1: Raw Events theo loại')).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText('Lớp 2: Proctoring Alerts theo loại')).toBeVisible();
-    await expect(page.getByText('Lớp 3: Reviewed Incidents theo trạng thái')).toBeVisible();
+    await expect(page.getByText('Lớp 1: Sự kiện ghi nhận')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Lớp 2: Cảnh báo')).toBeVisible();
+    await expect(page.getByText('Lớp 3: Sự cố đã xác minh')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Sự cố & Khôi phục' }).click();
-    await expect(page.getByText('MTTR trung bình:')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Thời gian xử lý trung bình')).toBeVisible({ timeout: 10_000 });
 
     // Export CSV & check Export History tab
     await page.getByRole('button', { name: 'CSV' }).click();
     await expect(page.getByText('Đã tạo báo cáo CSV.')).toBeVisible({ timeout: 10_000 });
 
     await page.getByRole('tab', { name: 'Lịch sử xuất tệp' }).click();
-    await expect(page.getByText('RECOVERY_REPORT').first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('cell', { name: 'Sự cố và khôi phục' }).first()).toBeVisible({ timeout: 10_000 });
 
     // 3. Navigate to /admin/settings -> verify settings table & Service Health tab
     await page.getByRole('link', { name: 'Cấu hình hệ thống' }).click();
     await expect(page).toHaveURL(/\/admin\/settings/);
-    await expect(page.getByText('ai.similarity_threshold')).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText('retention.evidence_days')).toBeVisible();
+    await expect(page.getByText('Ngưỡng khớp khuôn mặt')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Lưu ảnh bằng chứng')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Tình trạng dịch vụ & Tác vụ nền' }).click();
     await expect(page.getByText('PostgreSQL 16')).toBeVisible({ timeout: 10_000 });

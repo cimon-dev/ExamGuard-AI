@@ -26,15 +26,15 @@ export function Tabs({ items, activeId, onChange, className }: TabsProps) {
             aria-selected={isActive}
             onClick={() => onChange(tab.id)}
             className={cn(
-              'h-[38px] px-3 text-[14px] font-medium border-b-2 -mb-[1px] whitespace-nowrap cursor-pointer transition-colors',
+              'focus-inset h-[40px] px-3 text-[14px] border-b-2 whitespace-nowrap cursor-pointer transition-colors',
               isActive
-                ? 'border-primary text-primary'
+                ? 'border-primary text-primary font-medium'
                 : 'border-transparent text-muted hover:text-ink',
             )}
           >
             <span>{tab.label}</span>
             {typeof tab.count === 'number' && (
-              <span className="ml-1.5 text-[12px] text-muted tabular-nums">({tab.count})</span>
+              <span className="ml-2 text-[12px] font-normal text-muted tabular-nums">{tab.count}</span>
             )}
           </button>
         );

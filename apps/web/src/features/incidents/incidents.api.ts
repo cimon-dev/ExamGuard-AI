@@ -6,8 +6,8 @@ export type IncidentStatus =
   | 'ACKNOWLEDGED'
   | 'IN_PROGRESS'
   | 'WAITING_STUDENT'
-  | 'WAITING_PROCTOR'
-  | 'WAITING_TECH'
+  | 'WAITING_TEACHER'
+  | 'WAITING_SYSTEM'
   | 'RESOLVED'
   | 'CLOSED'
   | 'REOPENED';

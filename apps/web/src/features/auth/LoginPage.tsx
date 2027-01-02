@@ -67,7 +67,7 @@ export function LoginPage() {
         {errorMessage && <InlineAlert tone="danger" message={errorMessage} />}
 
         <form noValidate onSubmit={handleSubmit((v) => void onSubmit(v))} className="flex flex-col gap-4">
-          <FormField label="Tài khoản hoặc email" htmlFor="login-username" required error={errors.username?.message}>
+          <FormField label="Tài khoản hoặc email" htmlFor="login-username" error={errors.username?.message}>
             <Input
               id="login-username"
               autoComplete="username"
@@ -76,7 +76,7 @@ export function LoginPage() {
             />
           </FormField>
 
-          <FormField label="Mật khẩu" htmlFor="login-password" required error={errors.password?.message}>
+          <FormField label="Mật khẩu" htmlFor="login-password" error={errors.password?.message}>
             <Input
               id="login-password"
               type="password"

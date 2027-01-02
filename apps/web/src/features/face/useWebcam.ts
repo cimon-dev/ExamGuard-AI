@@ -19,19 +19,22 @@ function mapCameraError(err: unknown): string {
   return 'Không thể khởi động camera. Vui lòng kiểm tra kết nối webcam và thử lại.';
 }
 
+function stopTracks(stream: MediaStream | null) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
 export function useWebcam() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // Bumped by every start, stop and unmount, so a stream granted too late is released instead of left on.
+  const startTokenRef = useRef(0);
   const [state, setState] = useState<CameraState>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
+    startTokenRef.current += 1;
+    stopTracks(streamRef.current);
+    streamRef.current = null;
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -49,6 +52,8 @@ export function useWebcam() {
       return true;
     }
 
+    startTokenRef.current += 1;
+    const token = startTokenRef.current;
     setState('starting');
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -62,6 +67,10 @@ export function useWebcam() {
         },
         audio: false,
       });
+      if (token !== startTokenRef.current) {
+        stopTracks(stream);
+        return false;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -70,6 +79,7 @@ export function useWebcam() {
       setState('ready');
       return true;
     } catch (err) {
+      if (token !== startTokenRef.current) return false;
       setErrorMessage(mapCameraError(err));
       setState('error');
       return false;
@@ -78,12 +88,9 @@ export function useWebcam() {
 
   useEffect(() => {
     return () => {
-      if (streamRef.current) {
-        for (const track of streamRef.current.getTracks()) {
-          track.stop();
-        }
-        streamRef.current = null;
-      }
+      startTokenRef.current += 1;
+      stopTracks(streamRef.current);
+      streamRef.current = null;
     };
   }, []);
 

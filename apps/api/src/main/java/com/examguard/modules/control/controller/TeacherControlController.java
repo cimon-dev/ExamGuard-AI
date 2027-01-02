@@ -164,6 +164,16 @@ public class TeacherControlController {
         return Map.of("attemptId", attemptId, "reverificationRequested", true);
     }
 
+    @PostMapping("/attempts/{attemptId}/confirm-identity")
+    @PreAuthorize("hasAnyAuthority('PROCTORING_REVIEW', 'ATTEMPT_PAUSE')")
+    public Map<String, Object> confirmIdentity(
+            @PathVariable UUID attemptId,
+            @Valid @RequestBody ReasonRequest req
+    ) {
+        controlService.confirmIdentity(attemptId, req);
+        return Map.of("attemptId", attemptId, "identityConfirmed", true);
+    }
+
     @PostMapping("/attempts/{attemptId}/message")
     @PreAuthorize("hasAnyAuthority('PROCTORING_REVIEW', 'ATTEMPT_READ')")
     public Map<String, Object> sendMessage(

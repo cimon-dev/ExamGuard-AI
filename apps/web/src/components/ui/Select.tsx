@@ -20,8 +20,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         ref={ref}
         aria-invalid={hasError ? true : undefined}
         className={cn(
-          'w-full h-[38px] px-3 bg-page text-ink text-[14px] border focus:outline-none focus:border-primary disabled:bg-subtle disabled:text-muted disabled:cursor-not-allowed',
-          hasError ? 'border-status-danger' : 'border-line',
+          'ui-control ui-select w-full h-[36px] pl-3 pr-9 text-ellipsis bg-page text-ink text-[14px] border border-line-strong transition-colors disabled:bg-subtle disabled:text-muted disabled:border-line disabled:cursor-not-allowed',
           className,
         )}
         {...props}

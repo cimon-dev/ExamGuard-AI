@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui';
 import { useAuthStore } from '@/features/auth/auth.store';
 import { authTokenStore } from '@/lib/auth-storage';
+import { formatDateTime } from '@/lib/format';
 import {
   createUserNotificationStompClient,
   notificationsApi,
@@ -107,7 +108,7 @@ export function NotificationBell() {
         aria-label="Thông báo"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="relative inline-flex h-8 w-8 items-center justify-center border border-transparent text-muted hover:border-line hover:bg-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-primary cursor-pointer"
+        className="relative inline-flex h-8 w-8 items-center justify-center text-muted hover:bg-hover hover:text-ink cursor-pointer transition-colors"
       >
         <Bell className="h-4 w-4" aria-hidden="true" />
         {unread > 0 ? (
@@ -124,7 +125,7 @@ export function NotificationBell() {
         <div
           role="dialog"
           aria-label="Danh sách thông báo"
-          className="absolute right-0 top-full z-50 mt-1 w-80 sm:w-96 border border-line bg-page"
+          className="fixed inset-x-2 top-[56px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[360px] z-50 border border-line-strong bg-page"
         >
           <div className="flex items-center justify-between border-b border-line px-3 py-2.5">
             <span className="text-[13px] font-semibold text-ink">Thông báo</span>
@@ -135,7 +136,7 @@ export function NotificationBell() {
                 loading={markAllMutation.isPending}
                 onClick={() => markAllMutation.mutate()}
               >
-                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <CheckCheck className="h-4 w-4" aria-hidden="true" />
                 <span>Đọc tất cả</span>
               </Button>
             ) : null}
@@ -144,6 +145,13 @@ export function NotificationBell() {
           <div className="max-h-96 overflow-y-auto divide-y divide-line">
             {listQuery.isLoading ? (
               <div className="px-3 py-6 text-center text-[12px] text-muted">Đang tải thông báo...</div>
+            ) : listQuery.isError ? (
+              <div className="px-3 py-6 flex flex-col items-center gap-2 text-center text-[12px] text-muted">
+                <span>Không tải được thông báo.</span>
+                <Button variant="secondary" size="row" onClick={() => void listQuery.refetch()}>
+                  Thử lại
+                </Button>
+              </div>
             ) : items.length === 0 ? (
               <div className="px-3 py-6 text-center text-[12px] text-muted">Chưa có thông báo nào.</div>
             ) : (
@@ -152,19 +160,19 @@ export function NotificationBell() {
                   key={item.id}
                   type="button"
                   onClick={() => handleOpenItem(item)}
-                  className={`w-full text-left px-3 py-2.5 hover:bg-subtle cursor-pointer ${
-                    item.read ? 'bg-page' : 'bg-subtle/60'
+                  className={`w-full text-left px-3 py-2.5 focus-inset hover:bg-hover cursor-pointer transition-colors ${
+                    item.read ? 'bg-page' : 'bg-subtle'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className={`text-[13px] leading-snug ${item.read ? 'font-normal text-ink' : 'font-semibold text-ink'}`}>
+                    <span className={`text-[13px] ${item.read ? 'font-normal text-ink' : 'font-medium text-ink'}`}>
                       {item.title}
                     </span>
                     {!item.read ? <span className="mt-1.5 h-2 w-2 shrink-0 bg-primary" aria-label="Chưa đọc" /> : null}
                   </div>
                   <p className="mt-0.5 text-[12px] text-muted line-clamp-2">{item.body}</p>
-                  <div className="mt-1 text-[11px] text-muted tabular-nums">
-                    {new Date(item.createdAt).toLocaleString('vi-VN')}
+                  <div className="mt-1 text-[12px] leading-4 text-muted tabular-nums">
+                    {formatDateTime(item.createdAt)}
                   </div>
                 </button>
               ))

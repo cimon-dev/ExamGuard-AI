@@ -4,12 +4,14 @@ import com.examguard.common.error.AppException;
 import com.examguard.common.error.ErrorCode;
 import com.examguard.common.web.TraceIdFilter;
 import com.examguard.config.BiometricProperties;
+import com.examguard.modules.attempts.repository.ExamAttemptRepository;
 import com.examguard.modules.audit.service.AuditService;
 import com.examguard.modules.face.client.AiFaceClient;
 import com.examguard.modules.face.client.AiFaceClient.*;
 import com.examguard.modules.face.dto.FaceDtos.*;
 import com.examguard.modules.face.entity.*;
 import com.examguard.modules.face.repository.*;
+import com.examguard.modules.sessions.service.SessionAccessGuard;
 import com.examguard.modules.users.repository.UserRepository;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.SecurityUtils;
@@ -36,6 +38,8 @@ public class FaceProfileService {
     private final FaceVerificationLogRepository verificationLogRepository;
     private final AiInferenceLogRepository aiInferenceLogRepository;
     private final UserRepository userRepository;
+    private final ExamAttemptRepository attemptRepository;
+    private final SessionAccessGuard sessionAccessGuard;
     private final AiFaceClient aiFaceClient;
     private final BiometricCryptoService cryptoService;
     private final FaceSettingsReader settingsReader;
@@ -51,6 +55,8 @@ public class FaceProfileService {
             FaceVerificationLogRepository verificationLogRepository,
             AiInferenceLogRepository aiInferenceLogRepository,
             UserRepository userRepository,
+            ExamAttemptRepository attemptRepository,
+            SessionAccessGuard sessionAccessGuard,
             AiFaceClient aiFaceClient,
             BiometricCryptoService cryptoService,
             FaceSettingsReader settingsReader,
@@ -65,6 +71,8 @@ public class FaceProfileService {
         this.verificationLogRepository = verificationLogRepository;
         this.aiInferenceLogRepository = aiInferenceLogRepository;
         this.userRepository = userRepository;
+        this.attemptRepository = attemptRepository;
+        this.sessionAccessGuard = sessionAccessGuard;
         this.aiFaceClient = aiFaceClient;
         this.cryptoService = cryptoService;
         this.settingsReader = settingsReader;
@@ -86,6 +94,7 @@ public class FaceProfileService {
         if (!userRepository.existsById(userId)) {
             throw new AppException(ErrorCode.RESOURCE_NOT_FOUND, "User not found");
         }
+        sessionAccessGuard.enforceViewStudent(SecurityUtils.requirePrincipal(), userId);
         return getProfileResponseForUser(userId);
     }
 
@@ -93,6 +102,10 @@ public class FaceProfileService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         if (!req.consentAccepted()) {
             throw new AppException(ErrorCode.FACE_CONSENT_REQUIRED, "Biometric consent is mandatory before enrollment");
+        }
+        // Otherwise whoever is sitting there could enroll their own face and then pass re-verification.
+        if (attemptRepository.isSittingAnExam(actor.userId(), Instant.now().minus(1, ChronoUnit.DAYS))) {
+            throw new AppException(ErrorCode.FACE_PROFILE_LOCKED_DURING_EXAM, "Face profile cannot change during an exam");
         }
 
         String traceId = currentTraceId();
@@ -104,6 +117,11 @@ public class FaceProfileService {
             recordInferenceLog(traceId, "ENROLL_EXTRACT", null, null, "PAYLOAD_TOO_LARGE", 413, elapsedMs(startNs), "FILE_TOO_LARGE");
             throw new AppException(ErrorCode.FILE_TOO_LARGE, "Image payload too large");
         } catch (AiServiceUnavailableException ex) {
+            if (ex.getHttpStatus() == 400) {
+                // The AI service works, but the uploaded file is not a readable image.
+                recordInferenceLog(traceId, "ENROLL_EXTRACT", null, null, "INVALID_IMAGE", 400, elapsedMs(startNs), "INVALID_FILE_TYPE");
+                throw new AppException(ErrorCode.INVALID_FILE_TYPE, "Enrollment image cannot be decoded");
+            }
             recordInferenceLog(traceId, "ENROLL_EXTRACT", null, null, "SERVICE_UNAVAILABLE", ex.getHttpStatus(), elapsedMs(startNs), ex.getErrorCode());
             recordEnrollVerificationLog(actor.userId(), null, "SERVICE_UNAVAILABLE", null, elapsedMs(startNs), traceId);
             throw new AppException(ErrorCode.AI_SERVICE_UNAVAILABLE, "AI face service is unavailable");

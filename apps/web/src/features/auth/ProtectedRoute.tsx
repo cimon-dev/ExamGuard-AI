@@ -26,6 +26,10 @@ export function ProtectedRoute({ requiredPermission, children }: ProtectedRouteP
     return <Navigate to="/login" replace />;
   }
 
+  if (user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+
   if (requiredPermission && !user.permissions.includes(requiredPermission)) {
     return (
       <div className="min-h-screen bg-page p-6 flex items-center justify-center">

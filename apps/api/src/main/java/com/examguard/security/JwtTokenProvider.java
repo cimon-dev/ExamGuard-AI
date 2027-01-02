@@ -37,7 +37,8 @@ public class JwtTokenProvider {
             String username,
             Set<String> roles,
             Set<String> permissions,
-            UUID tokenFamilyId
+            UUID tokenFamilyId,
+            boolean mustChangePassword
     ) {
         Instant now = Instant.now();
         Instant exp = now.plusSeconds(accessTtlSeconds);
@@ -47,6 +48,7 @@ public class JwtTokenProvider {
                 .claim("roles", roles)
                 .claim("perms", permissions)
                 .claim("fid", tokenFamilyId.toString())
+                .claim("mcp", mustChangePassword)
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(exp))
                 .signWith(signingKey)
@@ -66,7 +68,8 @@ public class JwtTokenProvider {
             UUID familyId = UUID.fromString(claims.get("fid", String.class));
             Set<String> roles = extractStringSet(claims.get("roles"));
             Set<String> perms = extractStringSet(claims.get("perms"));
-            return new ExamGuardPrincipal(userId, username, roles, perms, familyId);
+            boolean mustChangePassword = Boolean.TRUE.equals(claims.get("mcp", Boolean.class));
+            return new ExamGuardPrincipal(userId, username, roles, perms, familyId, mustChangePassword);
         } catch (JwtException | IllegalArgumentException ex) {
             return null;
         }

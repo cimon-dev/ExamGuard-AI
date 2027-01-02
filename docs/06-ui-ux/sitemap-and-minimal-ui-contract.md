@@ -50,6 +50,7 @@
 |---|---|---|---|
 | `/login` | Đăng nhập | 1 hộp phẳng giữa màn hình: Tên hệ thống + Form (Tài khoản, Mật khẩu, Quên mật khẩu, Nút Đăng nhập) | Ảnh nền trang trí, danh sách tính năng, banner quảng cáo |
 | `/forgot-password`, `/reset-password` | Khôi phục mật khẩu | 1 form ngắn + thông báo trạng thái | Đoạn hướng dẫn dài dòng |
+| `/change-password` | Thay mật khẩu được cấp ở lần đăng nhập đầu | 1 form ngắn, các trang khác chưa mở cho đến khi đổi xong | Đoạn hướng dẫn dài dòng |
 
 ### 2.2. Administrator (`AppShell`: Sidebar 240px + Header 52px)
 | Route | Màn hình | Khối được phép | Cấm đưa vào |
@@ -97,6 +98,8 @@ Frontend bắt buộc dùng hàm `getUserErrorMessage(errorCode)` từ `apps/web
 | `AUTH_ACCOUNT_LOCKED` | Tài khoản tạm khóa do đăng nhập sai nhiều lần. Vui lòng thử lại sau ít phút. |
 | `AUTH_ACCOUNT_DISABLED` | Tài khoản đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên. |
 | `AUTH_SESSION_EXPIRED` | Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục. |
+| `PASSWORD_CHANGE_REQUIRED` | Bạn cần thay mật khẩu được cấp trước khi tiếp tục. |
+| `PASSWORD_UNCHANGED` | Mật khẩu mới phải khác mật khẩu hiện tại. |
 | `ACCESS_DENIED` | Bạn không có quyền thực hiện thao tác này. |
 | `NETWORK_OFFLINE` | Mất kết nối mạng. Bài làm đang được lưu tạm và sẽ tự đồng bộ khi có mạng. |
 | `REQUEST_TIMEOUT` | Kết nối chậm, yêu cầu chưa hoàn tất. Vui lòng thử lại. |
@@ -120,4 +123,3 @@ Frontend bắt buộc dùng hàm `getUserErrorMessage(errorCode)` từ `apps/web
 | `EVIDENCE_LINK_EXPIRED` | Liên kết xem ảnh đã hết hạn. Vui lòng tải lại để xem. |
 | `CONFLICT_CONCURRENT_UPDATE` | Dữ liệu vừa được cập nhật bởi thao tác khác. Vui lòng tải lại trang. |
 | `INTERNAL_ERROR` *(fallback)* | Hệ thống đang bận. Vui lòng thử lại sau ít phút. |
-

@@ -8,6 +8,7 @@ import { Button, DataTable, Dialog, StatusTag, useToast } from '@/components/ui'
 import { attemptsApi } from '@/features/attempts/attempts.api';
 import { sessionsApi, type SessionStatus, type StudentSessionCardItem } from '@/features/sessions/sessions.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime, formatRange } from '@/lib/format';
 
 const SESSION_LABELS: Record<SessionStatus, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
   DRAFT: { label: 'Nháp', tone: 'neutral' },
@@ -19,6 +20,30 @@ const SESSION_LABELS: Record<SessionStatus, { label: string; tone: 'neutral' | '
   CANCELLED: { label: 'Đã hủy', tone: 'danger' },
   ARCHIVED: { label: 'Đã lưu trữ', tone: 'neutral' },
 };
+
+/** Đã bắt đầu làm bài và chưa nộp; tạm dừng vẫn thuộc nhóm này nên thí sinh quay lại đúng lượt cũ. */
+const IN_EXAM_STATUSES = new Set(['IN_PROGRESS', 'PAUSED', 'INTERRUPTED', 'RECONNECTING']);
+
+function isSubmitted(s: StudentSessionCardItem): boolean {
+  return s.latestAttemptStatus === 'SUBMITTED' || s.latestAttemptStatus === 'AUTO_SUBMITTED';
+}
+
+function isSessionOpen(s: StudentSessionCardItem): boolean {
+  return ['SCHEDULED', 'READY', 'LIVE', 'PAUSED'].includes(s.sessionStatus);
+}
+
+/** Đã nộp bài nhưng còn được thi thêm một lượt. */
+function hasAnotherAttempt(s: StudentSessionCardItem): boolean {
+  return isSubmitted(s) && s.attemptAvailable && isSessionOpen(s);
+}
+
+/** Lý do chưa có nút vào thi. */
+function entryHint(s: StudentSessionCardItem): string {
+  if (s.sessionStatus === 'PAUSED') return 'Chờ mở lại';
+  if (s.sessionStatus !== 'SCHEDULED' && s.sessionStatus !== 'READY') return '—';
+  const opensAt = s.requireFaceVerification ? s.checkinOpenAt : s.startsAt;
+  return Date.parse(opensAt) > Date.now() ? `Mở lúc ${formatDateTime(opensAt)}` : 'Chờ mở ca';
+}
 
 export function StudentSessionsPage() {
   const navigate = useNavigate();
@@ -48,48 +73,100 @@ export function StudentSessionsPage() {
     onError: (err) => notify(extractUserError(err).message, 'danger'),
   });
 
-  const columns = useMemo<ColumnDef<StudentSessionCardItem>[]>(
-    () => [
+  const columns = useMemo<ColumnDef<StudentSessionCardItem>[]>(() => {
+    const entryAction = (s: StudentSessionCardItem) => {
+      if (s.accessStatus === 'LOCKED') {
+        return <span className="text-muted">Liên hệ giám thị</span>;
+      }
+      if (s.latestAttemptId && s.latestAttemptStatus && IN_EXAM_STATUSES.has(s.latestAttemptStatus)) {
+        return (
+          <Button variant="primary" size="row" onClick={() => navigate(`/student/attempts/${s.latestAttemptId}`)}>
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>Tiếp tục làm bài</span>
+          </Button>
+        );
+      }
+      if (isSessionOpen(s) && !s.attemptAvailable) {
+        return <span className="text-muted">{Date.parse(s.endsAt) < Date.now() ? 'Đã hết giờ' : 'Liên hệ giám thị'}</span>;
+      }
+      const canEnter = s.sessionStatus === 'LIVE' || (s.requireFaceVerification && s.sessionStatus === 'READY');
+      if (!canEnter) {
+        return <span className="text-muted">{entryHint(s)}</span>;
+      }
+      if (s.requireFaceVerification) {
+        return (
+          <Button variant="primary" size="row" onClick={() => navigate(`/student/sessions/${s.sessionId}/check-in`)}>
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>{s.latestAttemptStatus === 'READY' ? 'Vào làm bài' : 'Check-in & Vào thi'}</span>
+          </Button>
+        );
+      }
+      return (
+        <Button variant="primary" size="row" onClick={() => setConfirmSession(s)}>
+          <Play className="h-4 w-4" aria-hidden="true" />
+          <span>Vào thi</span>
+        </Button>
+      );
+    };
+
+    return [
       {
         accessorKey: 'code',
         header: 'Mã ca',
-        cell: ({ row }) => <span className="font-mono text-[13px] font-medium text-ink">{row.original.code}</span>,
+        meta: { className: 'max-md:hidden' },
+        cell: ({ row }) => <span className="whitespace-nowrap">{row.original.code}</span>,
       },
       {
         accessorKey: 'title',
         header: 'Bài thi / Ca thi',
         cell: ({ row }) => (
-          <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.title}</div>
-            <div className="text-[11px] text-muted">{row.original.examTitle}</div>
+          <div className="py-1.5">
+            <div className="font-medium text-ink">{row.original.title}</div>
+            <div className="text-[12px] leading-4 text-muted">{row.original.examTitle}</div>
           </div>
         ),
       },
       {
         id: 'window',
         header: 'Thời gian',
-        cell: ({ row }) => (
-          <div className="text-[12px] text-muted tabular-nums">
-            <div>{new Date(row.original.startsAt).toLocaleString('vi-VN')}</div>
-            <div>đến {new Date(row.original.endsAt).toLocaleString('vi-VN')}</div>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const range = formatRange(row.original.startsAt, row.original.endsAt);
+          return (
+            <div className="whitespace-nowrap">
+              <div className="text-ink">{range.primary}</div>
+              <div className="text-[12px] leading-4 text-muted">{range.secondary}</div>
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'durationMinutes',
         header: 'Thời lượng',
-        cell: ({ row }) => <span className="tabular-nums text-[13px]">{row.original.durationMinutes} phút</span>,
+        meta: { align: 'right', className: 'max-md:hidden' },
+        cell: ({ row }) => <span className="whitespace-nowrap">{row.original.durationMinutes} phút</span>,
       },
       {
         accessorKey: 'sessionStatus',
         header: 'Trạng thái',
         cell: ({ row }) => {
           const s = row.original;
-          if (s.latestAttemptStatus === 'SUBMITTED' || s.latestAttemptStatus === 'AUTO_SUBMITTED') {
+          if (hasAnotherAttempt(s)) {
+            return <StatusTag tone="info" label={s.accessStatus === 'RETAKE_GRANTED' ? 'Được thi lại' : 'Còn lượt thi'} />;
+          }
+          if (isSubmitted(s)) {
             return <StatusTag tone="success" label="Đã nộp bài" />;
           }
-          if (s.latestAttemptStatus === 'IN_PROGRESS' || s.latestAttemptStatus === 'INTERRUPTED') {
-            return <StatusTag tone="warning" label="Đang làm bài" />;
+          if (s.accessStatus === 'LOCKED') {
+            return <StatusTag tone="danger" label="Tạm khóa" />;
+          }
+          if (s.latestAttemptStatus === 'PAUSED') {
+            return <StatusTag tone="warning" label="Tạm dừng" />;
+          }
+          if (s.latestAttemptStatus && IN_EXAM_STATUSES.has(s.latestAttemptStatus)) {
+            return <StatusTag tone="info" label="Đang làm bài" />;
+          }
+          if (s.latestAttemptStatus === 'VOIDED') {
+            return <StatusTag tone="danger" label="Đã hủy lượt" />;
           }
           if (s.latestAttemptStatus === 'REQUIRES_REVIEW') {
             return <StatusTag tone="warning" label="Chờ giám thị duyệt" />;
@@ -102,52 +179,25 @@ export function StudentSessionsPage() {
         },
       },
       {
-        id: 'action',
+        id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) => {
           const s = row.original;
-          if (s.latestAttemptId && (s.latestAttemptStatus === 'SUBMITTED' || s.latestAttemptStatus === 'AUTO_SUBMITTED')) {
-            return (
-              <Button variant="secondary" size="sm" onClick={() => navigate(`/student/attempts/${s.latestAttemptId}/receipt`)}>
-                <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" />
+          const entry = isSubmitted(s) && !hasAnotherAttempt(s) ? null : entryAction(s);
+          if (!s.latestSubmittedAttemptId) return entry;
+          return (
+            <div className="flex items-center justify-end gap-2 whitespace-nowrap max-md:flex-col max-md:items-stretch max-md:py-1.5">
+              {entry}
+              <Button variant="secondary" size="row" onClick={() => navigate(`/student/attempts/${s.latestSubmittedAttemptId}/receipt`)}>
+                <ReceiptText className="h-4 w-4" aria-hidden="true" />
                 <span>Biên nhận</span>
               </Button>
-            );
-          }
-          if (s.latestAttemptId && (s.latestAttemptStatus === 'IN_PROGRESS' || s.latestAttemptStatus === 'INTERRUPTED' || s.latestAttemptStatus === 'RECONNECTING')) {
-            return (
-              <Button variant="primary" size="sm" onClick={() => navigate(`/student/attempts/${s.latestAttemptId}`)}>
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Tiếp tục làm bài</span>
-              </Button>
-            );
-          }
-          if (s.requireFaceVerification) {
-            const canCheckIn = s.sessionStatus === 'READY' || s.sessionStatus === 'LIVE';
-            return (
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!canCheckIn}
-                onClick={() => navigate(`/student/sessions/${s.sessionId}/check-in`)}
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{s.latestAttemptStatus === 'READY' ? 'Vào làm bài' : 'Check-in & Vào thi'}</span>
-              </Button>
-            );
-          }
-          const canEnter = s.sessionStatus === 'LIVE';
-          return (
-            <Button variant="primary" size="sm" disabled={!canEnter} onClick={() => setConfirmSession(s)}>
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Vào thi</span>
-            </Button>
+            </div>
           );
         },
       },
-    ],
-    [navigate],
-  );
+    ];
+  }, [navigate]);
 
   return (
     <RoleShell pageTitle="Ca thi của tôi">
@@ -158,6 +208,7 @@ export function StudentSessionsPage() {
         errorMessage={sessionsQuery.error ? extractUserError(sessionsQuery.error).message : null}
         onRetry={() => void sessionsQuery.refetch()}
         emptyMessage="Hiện chưa có ca thi nào được gán cho bạn."
+        minWidthClass=""
       />
 
       <Dialog
@@ -165,7 +216,7 @@ export function StudentSessionsPage() {
         onClose={() => setConfirmSession(null)}
         title="Xác nhận vào phòng thi"
         footer={
-          <div className="flex justify-end gap-2">
+          <>
             <Button variant="secondary" onClick={() => setConfirmSession(null)}>
               Hủy
             </Button>
@@ -176,11 +227,11 @@ export function StudentSessionsPage() {
             >
               Bắt đầu làm bài
             </Button>
-          </div>
+          </>
         }
       >
         {confirmSession ? (
-          <div className="space-y-2 text-[13px] text-ink">
+          <div className="space-y-2">
             <div className="font-medium">{confirmSession.title}</div>
             <div className="text-muted">Thời lượng: {confirmSession.durationMinutes} phút. Đồng hồ được tính theo máy chủ ngay khi bắt đầu.</div>
             <div className="text-muted">Bài làm được tự động lưu. Nếu mất mạng tạm thời, đáp án sẽ được giữ trên máy và tự đồng bộ khi có mạng lại.</div>

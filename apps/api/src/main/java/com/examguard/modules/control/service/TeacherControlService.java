@@ -17,6 +17,7 @@ import com.examguard.modules.exams.entity.ExamVersionQuestionEntity;
 import com.examguard.modules.exams.repository.ExamQuestionOptionRepository;
 import com.examguard.modules.exams.repository.ExamVersionQuestionRepository;
 import com.examguard.modules.exams.repository.ExamVersionRepository;
+import com.examguard.modules.exams.service.ExamAccessGuard;
 import com.examguard.modules.incidents.dto.IncidentDtos.IncidentSummaryView;
 import com.examguard.modules.incidents.dto.IncidentDtos.RecoveryActionView;
 import com.examguard.modules.incidents.entity.ExamIncidentEntity;
@@ -37,6 +38,7 @@ import com.examguard.modules.sessions.repository.ExamSessionPolicyVersionReposit
 import com.examguard.modules.sessions.repository.ExamSessionProctorRepository;
 import com.examguard.modules.sessions.repository.ExamSessionRepository;
 import com.examguard.modules.sessions.repository.ExamSessionStudentRepository;
+import com.examguard.modules.sessions.service.SessionAccessGuard;
 import com.examguard.modules.users.entity.UserEntity;
 import com.examguard.modules.users.repository.UserRepository;
 import com.examguard.security.ExamGuardPrincipal;
@@ -49,6 +51,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -84,6 +88,8 @@ public class TeacherControlService {
     private final ExamVersionQuestionRepository evqRepository;
     private final ExamQuestionOptionRepository eqoRepository;
     private final UserRepository userRepository;
+    private final ExamAccessGuard examAccessGuard;
+    private final SessionAccessGuard sessionAccessGuard;
     private final EvidenceService evidenceService;
     private final ScoringService scoringService;
     private final IncidentService incidentService;
@@ -111,6 +117,8 @@ public class TeacherControlService {
             ExamVersionQuestionRepository evqRepository,
             ExamQuestionOptionRepository eqoRepository,
             UserRepository userRepository,
+            ExamAccessGuard examAccessGuard,
+            SessionAccessGuard sessionAccessGuard,
             EvidenceService evidenceService,
             ScoringService scoringService,
             IncidentService incidentService,
@@ -137,6 +145,8 @@ public class TeacherControlService {
         this.evqRepository = evqRepository;
         this.eqoRepository = eqoRepository;
         this.userRepository = userRepository;
+        this.examAccessGuard = examAccessGuard;
+        this.sessionAccessGuard = sessionAccessGuard;
         this.evidenceService = evidenceService;
         this.scoringService = scoringService;
         this.incidentService = incidentService;
@@ -239,7 +249,8 @@ public class TeacherControlService {
                     att != null ? openAlertsByAttempt.getOrDefault(att.getId(), 0) : 0,
                     openIncidentsByStudent.getOrDefault(st.getStudentId(), 0),
                     att != null ? att.getLastHeartbeatAt() : null,
-                    att != null ? att.getDeadlineAt() : null
+                    att != null ? att.getDeadlineAt() : null,
+                    pendingReverification(att)
             ));
         }
 
@@ -272,6 +283,9 @@ public class TeacherControlService {
                 session.getTitle(),
                 session.getStatus(),
                 session.getExamVersionId(),
+                sessionAccessGuard.canManage(actor, sessionId),
+                mayExtendTime(actor, sessionId),
+                mayPauseOrResume(actor, sessionId, "ATTEMPT_PAUSE"),
                 counters,
                 filtered.subList(from, to),
                 safePage,
@@ -376,6 +390,7 @@ public class TeacherControlService {
                 attempt.getExtendedSeconds(),
                 attempt.getAccumulatedPauseSeconds(),
                 attempt.getRiskScore(),
+                pendingReverification(attempt),
                 answers,
                 snapshots,
                 extensions,
@@ -395,6 +410,7 @@ public class TeacherControlService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceExtendPermission(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         if (!Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING", "REQUIRES_REVIEW").contains(attempt.getStatus())) {
             throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Cannot extend time for attempt in state " + attempt.getStatus());
@@ -418,24 +434,24 @@ public class TeacherControlService {
             throw new AppException(ErrorCode.VALIDATION_FAILED, "scope must be SESSION or GROUP");
         }
 
-        List<ExamAttemptEntity> candidates;
+        Set<String> extendable = Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING", "REQUIRES_REVIEW");
+        // Ids only, locked in a fixed order: rows loaded first would be outdated by the running exams.
+        List<UUID> candidates;
         if ("GROUP".equals(scope)) {
             if (req.attemptIds() == null || req.attemptIds().isEmpty()) {
                 throw new AppException(ErrorCode.VALIDATION_FAILED, "attemptIds required for GROUP scope");
             }
-            candidates = attemptRepository.findAllById(req.attemptIds()).stream()
-                    .filter(a -> a.getSessionId().equals(sessionId))
-                    .toList();
+            // As text the ids sort like in the database, so all bulk actions lock in the same order.
+            candidates = req.attemptIds().stream().distinct().sorted(Comparator.comparing(UUID::toString)).toList();
         } else {
-            candidates = attemptRepository.findBySessionIdAndStatusIn(
-                    sessionId, List.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING", "REQUIRES_REVIEW"));
+            candidates = attemptRepository.findIdsBySessionIdAndStatusIn(sessionId, extendable);
         }
 
         Instant now = Instant.now();
         int count = 0;
-        for (ExamAttemptEntity cand : candidates) {
-            ExamAttemptEntity locked = attemptRepository.findByIdForUpdate(cand.getId()).orElse(null);
-            if (locked != null && Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING", "REQUIRES_REVIEW").contains(locked.getStatus())) {
+        for (UUID id : candidates) {
+            ExamAttemptEntity locked = attemptRepository.findByIdForUpdate(id).orElse(null);
+            if (locked != null && locked.getSessionId().equals(sessionId) && extendable.contains(locked.getStatus())) {
                 applyExtensionLocked(locked, scope, req.minutes(), req.reason().trim(), actor.userId(), null, now);
                 count++;
             }
@@ -495,12 +511,14 @@ public class TeacherControlService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforcePauseResumePermission(actor, attempt.getSessionId(), true);
+        enforceSameSession(req.incidentId(), attempt);
 
         Instant now = Instant.now();
         String prev = attempt.getStatus();
         AttemptCommandService.assertValidTransition(prev, "PAUSED");
         attempt.setStatus("PAUSED");
         attempt.setPausedAt(now);
+        attempt.setPausedWithSession(false);
         attempt.setUpdatedAt(now);
         attemptRepository.save(attempt);
         createSnapshot(attempt, "CHECKPOINT", actor.userId(), now);
@@ -520,12 +538,17 @@ public class TeacherControlService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforcePauseResumePermission(actor, attempt.getSessionId(), false);
+        enforceSameSession(req.incidentId(), attempt);
 
         Instant now = Instant.now();
         String prev = attempt.getStatus();
-        AttemptCommandService.assertValidTransition(prev, "IN_PROGRESS");
+        // The state machine also leads from SUBMITTED, READY and REQUIRES_REVIEW to IN_PROGRESS, but those
+        // moves belong to reopen, start and the proctor's check-in decision, each with its own permission.
+        if (!"PAUSED".equals(prev)) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Only a paused attempt can be resumed, not " + prev);
+        }
 
-        int pauseSecs = ("PAUSED".equals(prev) && attempt.getPausedAt() != null)
+        int pauseSecs = attempt.getPausedAt() != null
                 ? (int) Math.max(0L, Duration.between(attempt.getPausedAt(), now).getSeconds())
                 : 0;
         Instant oldDeadline = attempt.getDeadlineAt();
@@ -535,6 +558,7 @@ public class TeacherControlService {
             attempt.setDeadlineAt(attempt.getDeadlineAt().plusSeconds(pauseSecs));
         }
         attempt.setPausedAt(null);
+        attempt.setPausedWithSession(false);
         attempt.setUpdatedAt(now);
         attemptRepository.save(attempt);
 
@@ -556,7 +580,8 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, attempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         Instant now = Instant.now();
         String prev = attempt.getStatus();
@@ -590,6 +615,7 @@ public class TeacherControlService {
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceControlScope(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         AttemptSnapshotEntity snap = snapshotRepository.findById(req.snapshotId())
                 .filter(s -> s.getAttemptId().equals(attemptId))
@@ -649,6 +675,8 @@ public class TeacherControlService {
                 Map.of("snapshotId", snap.getId().toString(), "restoredAnswers", restoredCount, "reason", reason), actor.userId());
         auditService.record("ATTEMPT_RESTORE_SNAPSHOT", "EXAM_ATTEMPT", attemptId.toString(), reason,
                 Map.of("snapshotId", snap.getId().toString()), Map.of("restoredAnswers", restoredCount));
+        // Otherwise the open paper keeps showing the old choices as saved.
+        pushStudentControl(attempt, "ANSWERS_RESTORED", "Giám thị đã khôi phục bài làm của bạn về một bản đã lưu trước đó.", null, now);
     }
 
     @Transactional
@@ -656,7 +684,8 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity oldAttempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, oldAttempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, oldAttempt.getSessionId());
+        enforceSameSession(req.incidentId(), oldAttempt);
 
         ExamSessionEntity session = findSessionOrThrow(oldAttempt.getSessionId());
         Instant now = Instant.now();
@@ -710,7 +739,8 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, attempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         Instant now = Instant.now();
         String prev = attempt.getStatus();
@@ -736,7 +766,8 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, attempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         Instant now = Instant.now();
         String prev = attempt.getStatus();
@@ -748,15 +779,20 @@ public class TeacherControlService {
         Instant newDeadline = now.plusSeconds(req.extraMinutes() * 60L);
         attempt.setStatus("IN_PROGRESS");
         attempt.setDeadlineAt(newDeadline);
+        attempt.setPausedAt(null);
+        attempt.setPausedWithSession(false);
         attempt.setSubmittedAt(null);
         attempt.setSubmissionType(null);
+        attempt.setReverifyRequestedAt(null);
+        attempt.setReverifyReason(null);
         attempt.setExtendedSeconds(attempt.getExtendedSeconds() + req.extraMinutes() * 60);
         attempt.setUpdatedAt(now);
         attemptRepository.save(attempt);
+        boolean scoreWithdrawn = scoringService.withdrawPublishedResult(attemptId);
 
         String reason = req.reason().trim();
-        Map<String, Object> before = Map.of("status", prev);
-        Map<String, Object> after = Map.of("status", "IN_PROGRESS", "newDeadlineAt", newDeadline.toString());
+        Map<String, Object> before = Map.of("status", prev, "scorePublished", scoreWithdrawn);
+        Map<String, Object> after = Map.of("status", "IN_PROGRESS", "newDeadlineAt", newDeadline.toString(), "scorePublished", false);
         recordIntervention(attempt, "REOPEN", reason, before, after, actor.userId(), req.incidentId(), now);
         auditService.record("ATTEMPT_REOPEN", "EXAM_ATTEMPT", attemptId.toString(), reason, before, after);
 
@@ -770,11 +806,15 @@ public class TeacherControlService {
     @Transactional
     public void grantRetake(UUID sessionId, UUID studentId, ReasonRequest req) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceControlScope(actor, sessionId);
+        sessionAccessGuard.enforceManage(actor, sessionId);
 
+        attemptRepository.lockEntry(sessionId, studentId);
         ExamSessionStudentEntity st = sessionStudentRepository.findBySessionIdAndStudentId(sessionId, studentId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Student not enrolled in session"));
         String prev = st.getAccessStatus();
+        if (Set.of("LOCKED", "REMOVED").contains(prev)) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Cannot grant a retake while the student is " + prev);
+        }
         st.setAccessStatus("RETAKE_GRANTED");
         sessionStudentRepository.save(st);
 
@@ -793,7 +833,8 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, attempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
 
         if (!Set.of("IN_PROGRESS", "PAUSED", "INTERRUPTED", "RECONNECTING").contains(attempt.getStatus())) {
             throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Cannot reshuffle attempt in state " + attempt.getStatus());
@@ -838,15 +879,19 @@ public class TeacherControlService {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
         ExamAttemptEntity oldAttempt = attemptRepository.findByIdForUpdate(attemptId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
-        enforceControlScope(actor, oldAttempt.getSessionId());
+        sessionAccessGuard.enforceManage(actor, oldAttempt.getSessionId());
+        enforceSameSession(req.incidentId(), oldAttempt);
 
         ExamVersionEntity targetVer = examVersionRepository.findById(req.targetExamVersionId())
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Target exam version not found"));
-        if (!"PUBLISHED".equals(targetVer.getStatus())) {
-            throw new AppException(ErrorCode.EXAM_VERSION_NOT_PUBLISHED, "Reissued exam version must be PUBLISHED");
-        }
-
         ExamSessionEntity session = findSessionOrThrow(oldAttempt.getSessionId());
+        // The session keeps running on its own frozen version even after a newer one has replaced it.
+        if (!targetVer.getId().equals(session.getExamVersionId())) {
+            if (!"PUBLISHED".equals(targetVer.getStatus())) {
+                throw new AppException(ErrorCode.EXAM_VERSION_NOT_PUBLISHED, "Reissued exam version must be PUBLISHED");
+            }
+            examAccessGuard.enforceVersionUsable(actor, targetVer);
+        }
         Instant now = Instant.now();
         String prev = oldAttempt.getStatus();
         AttemptCommandService.assertValidTransition(prev, "VOIDED");
@@ -897,20 +942,84 @@ public class TeacherControlService {
     @Transactional
     public void requestReverification(UUID attemptId, ReasonRequest req) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        ExamAttemptEntity attempt = findAttemptOrThrow(attemptId);
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
         enforceControlScope(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
+        if (!AttemptCommandService.IN_EXAM_STATES.contains(attempt.getStatus())) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION,
+                    "Cannot request reverification in state " + attempt.getStatus());
+        }
 
         Instant now = Instant.now();
         String reason = req.reason().trim();
+        attempt.setReverifyRequestedAt(now);
+        attempt.setReverifyReason(reason);
+        attempt.setUpdatedAt(now);
+        attemptRepository.save(attempt);
+
         recordIntervention(attempt, "FORCE_REVERIFY", reason, Map.of("status", attempt.getStatus()),
                 Map.of("reverificationRequested", true), actor.userId(), req.incidentId(), now);
-        incidentService.recordRecoveryAction(req.incidentId(), attemptId, "REVERIFY", "SUCCESS",
-                Map.of("reason", reason), actor.userId());
         auditService.record("ATTEMPT_REQUEST_REVERIFY", "EXAM_ATTEMPT", attemptId.toString(), reason, null, Map.of("requested", true));
 
         pushStudentControl(attempt, "FORCE_REVERIFY", "Giám thị yêu cầu bạn xác thực khuôn mặt lại: " + reason, null, now);
+        pushSessionStudentStatus(attempt, "FORCE_REVERIFY", now);
         notificationService.sendInApp(attempt.getStudentId(), "REVERIFY_REQUIRED", "Yêu cầu xác thực khuôn mặt lại",
                 "Giám thị yêu cầu bạn xác thực lại khuôn mặt. Lý do: " + reason, "/student/attempts/" + attemptId);
+    }
+
+    /**
+     * Closes the open re-verification request once there is a final outcome. The outcome is only
+     * reported to the teacher: the attempt keeps running whatever the AI decided (Principle #5).
+     */
+    @Transactional
+    public void completeReverification(UUID attemptId, String decision) {
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        if (attempt.getReverifyRequestedAt() == null) {
+            return;
+        }
+        settleReverification(attempt, decision, attempt.getReverifyReason(), attempt.getStudentId(), Instant.now());
+    }
+
+    /** A member of staff checked the student in person, for instance because the machine has no working camera. */
+    @Transactional
+    public void confirmIdentity(UUID attemptId, ReasonRequest req) {
+        ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
+        ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(attemptId)
+                .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+        enforceControlScope(actor, attempt.getSessionId());
+        enforceSameSession(req.incidentId(), attempt);
+        if (pendingReverification(attempt) == null) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "No open reverification request");
+        }
+
+        Instant now = Instant.now();
+        String reason = req.reason().trim();
+        settleReverification(attempt, "CONFIRMED_IN_PERSON", reason, actor.userId(), now);
+        recordIntervention(attempt, "CONFIRM_IDENTITY", reason, Map.of("reverifyPending", true),
+                Map.of("reverifyPending", false), actor.userId(), req.incidentId(), now);
+        pushStudentControl(attempt, "REVERIFY_CLOSED", "Giám thị đã xác nhận danh tính của bạn.", null, now);
+    }
+
+    private void settleReverification(ExamAttemptEntity attempt, String decision, String reason, UUID actorId, Instant now) {
+        UUID attemptId = attempt.getId();
+        attempt.setReverifyRequestedAt(null);
+        attempt.setReverifyReason(null);
+        attempt.setUpdatedAt(now);
+        attemptRepository.save(attempt);
+
+        UUID incidentId = interventionRepository.findByAttemptIdOrderByCreatedAtDesc(attemptId).stream()
+                .filter(i -> "FORCE_REVERIFY".equals(i.getActionType()))
+                .findFirst()
+                .map(AttemptInterventionEntity::getIncidentId)
+                .orElse(null);
+        boolean passed = Set.of("VERIFIED", "CONFIRMED_IN_PERSON").contains(decision);
+        incidentService.recordRecoveryAction(incidentId, attemptId, "REVERIFY", passed ? "SUCCESS" : "FAILED",
+                Map.of("decision", decision, "reason", reason), actorId);
+        auditService.record("ATTEMPT_REVERIFY_RESULT", "EXAM_ATTEMPT", attemptId.toString(), reason,
+                Map.of("reverifyPending", true), Map.of("reverifyPending", false, "decision", decision));
+        pushSessionStudentStatus(attempt, passed ? "REVERIFY_PASSED" : "REVERIFY_FAILED", now);
     }
 
     @Transactional
@@ -932,17 +1041,23 @@ public class TeacherControlService {
     @Transactional
     public void setStudentAccess(UUID sessionId, UUID studentId, StudentAccessRequest req) {
         ExamGuardPrincipal actor = SecurityUtils.requirePrincipal();
-        enforceControlScope(actor, sessionId);
+        sessionAccessGuard.enforceManage(actor, sessionId);
 
         String act = req.action().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("LOCK", "UNLOCK").contains(act)) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, "action must be LOCK or UNLOCK");
         }
+        attemptRepository.lockEntry(sessionId, studentId);
         ExamSessionStudentEntity st = sessionStudentRepository.findBySessionIdAndStudentId(sessionId, studentId)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Student not in session"));
 
         String prev = st.getAccessStatus();
-        String next = "LOCK".equals(act) ? "REMOVED" : "ALLOWED";
+        boolean lock = "LOCK".equals(act);
+        if ("REMOVED".equals(prev) || lock == "LOCKED".equals(prev)) {
+            throw new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Cannot " + act + " a student who is " + prev);
+        }
+        String next = lock ? "LOCKED" : Objects.requireNonNullElse(st.getStatusBeforeLock(), "ALLOWED");
+        st.setStatusBeforeLock(lock ? prev : null);
         st.setAccessStatus(next);
         sessionStudentRepository.save(st);
 
@@ -950,9 +1065,12 @@ public class TeacherControlService {
         List<ExamAttemptEntity> attempts = attemptRepository.findBySessionIdAndStudentIdOrderByAttemptNoDesc(sessionId, studentId);
         if (!attempts.isEmpty()) {
             recordIntervention(attempts.get(0), act, req.reason().trim(), Map.of("accessStatus", prev), Map.of("accessStatus", next), actor.userId(), null, now);
-            if ("LOCK".equals(act)) {
+            if (lock) {
                 pushStudentControl(attempts.get(0), "ACCESS_LOCKED", "Quyền truy cập ca thi tạm thời bị khóa: " + req.reason().trim(), null, now);
+            } else {
+                pushStudentControl(attempts.get(0), "ACCESS_UNLOCKED", "Quyền vào ca thi đã được mở lại.", null, now);
             }
+            pushSessionStudentStatus(attempts.get(0), act, now);
         }
         auditService.record("STUDENT_ACCESS_" + act, "EXAM_SESSION_STUDENT", st.getId().toString(), req.reason().trim(),
                 Map.of("accessStatus", prev), Map.of("accessStatus", next));
@@ -962,35 +1080,52 @@ public class TeacherControlService {
     // HELPERS & PERMISSION/SCOPE CHECKS
     // =========================================================================
 
+    private static Instant pendingReverification(ExamAttemptEntity attempt) {
+        return attempt != null && AttemptCommandService.IN_EXAM_STATES.contains(attempt.getStatus())
+                ? attempt.getReverifyRequestedAt()
+                : null;
+    }
+
     private void enforceControlScope(ExamGuardPrincipal actor, UUID sessionId) {
         evidenceService.enforceSessionMonitorScope(actor, sessionId);
     }
 
+    /** An incident may only be linked to an attempt of its own session. */
+    private void enforceSameSession(UUID incidentId, ExamAttemptEntity attempt) {
+        if (incidentId != null && incidentRepository.findById(incidentId)
+                .filter(i -> i.getSessionId().equals(attempt.getSessionId()))
+                .isEmpty()) {
+            throw new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Incident not found in this exam session");
+        }
+    }
+
+    /** The account-wide permission counts only in sessions the actor manages; elsewhere the assignment decides. */
     private void enforceExtendPermission(ExamGuardPrincipal actor, UUID sessionId) {
         enforceControlScope(actor, sessionId);
-        if (actor.hasRole("ADMIN") || actor.hasPermission("ATTEMPT_EXTEND_TIME")) {
-            return;
-        }
-        boolean delegated = sessionProctorRepository.findBySessionIdAndUserId(sessionId, actor.userId())
-                .map(ExamSessionProctorEntity::isCanExtendTime)
-                .orElse(false);
-        if (!delegated) {
+        if (!mayExtendTime(actor, sessionId)) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Missing permission to extend exam time");
         }
     }
 
+    private boolean mayExtendTime(ExamGuardPrincipal actor, UUID sessionId) {
+        return (sessionAccessGuard.canManage(actor, sessionId) && actor.hasPermission("ATTEMPT_EXTEND_TIME"))
+                || sessionProctorRepository.findBySessionIdAndUserId(sessionId, actor.userId())
+                        .map(ExamSessionProctorEntity::isCanExtendTime)
+                        .orElse(false);
+    }
+
     private void enforcePauseResumePermission(ExamGuardPrincipal actor, UUID sessionId, boolean isPause) {
         enforceControlScope(actor, sessionId);
-        String perm = isPause ? "ATTEMPT_PAUSE" : "ATTEMPT_RESUME";
-        if (actor.hasRole("ADMIN") || actor.hasPermission(perm)) {
-            return;
-        }
-        boolean delegated = sessionProctorRepository.findBySessionIdAndUserId(sessionId, actor.userId())
-                .map(ExamSessionProctorEntity::isCanPauseResume)
-                .orElse(false);
-        if (!delegated) {
+        if (!mayPauseOrResume(actor, sessionId, isPause ? "ATTEMPT_PAUSE" : "ATTEMPT_RESUME")) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Missing permission to pause/resume attempt");
         }
+    }
+
+    private boolean mayPauseOrResume(ExamGuardPrincipal actor, UUID sessionId, String permission) {
+        return (sessionAccessGuard.canManage(actor, sessionId) && actor.hasPermission(permission))
+                || sessionProctorRepository.findBySessionIdAndUserId(sessionId, actor.userId())
+                        .map(ExamSessionProctorEntity::isCanPauseResume)
+                        .orElse(false);
     }
 
     private void recordIntervention(
@@ -1050,29 +1185,44 @@ public class TeacherControlService {
                 command, attempt.getId(), attempt.getStatus(), attempt.getDeadlineAt(),
                 computeRemainingSeconds(attempt, now), message, newAttemptId, now
         );
-        try {
-            messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/control", payload);
-            messagingTemplate.convertAndSendToUser(attempt.getStudentId().toString(),
-                    "/queue/attempt/" + attempt.getId() + "/control", payload);
-        } catch (Exception ex) {
-            log.warn("WS student control push failed [attemptId={}]: {}", attempt.getId(), ex.getMessage());
+        UUID attemptId = attempt.getId();
+        String studentId = attempt.getStudentId().toString();
+        afterCommit(() -> {
+            messagingTemplate.convertAndSend("/topic/attempts/" + attemptId + "/control", payload);
+            messagingTemplate.convertAndSendToUser(studentId, "/queue/attempt/" + attemptId + "/control", payload);
+        });
+    }
+
+    /** The student reloads as soon as a command arrives, so it must not overtake the change it announces. */
+    private static void afterCommit(Runnable push) {
+        Runnable safePush = () -> {
+            try {
+                push.run();
+            } catch (RuntimeException ex) {
+                log.warn("Realtime push failed: {}", ex.getMessage());
+            }
+        };
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            safePush.run();
+            return;
         }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                safePush.run();
+            }
+        });
     }
 
     private void pushSessionStudentStatus(ExamAttemptEntity attempt, String signal, Instant now) {
-        try {
-            int openAlerts = (int) alertRepository.findByAttemptIdOrderByLastSeenAtDesc(attempt.getId()).stream()
-                    .filter(a -> "OPEN".equals(a.getStatus()) || "ACKNOWLEDGED".equals(a.getStatus()))
-                    .count();
-            messagingTemplate.convertAndSend(
-                    "/topic/sessions/" + attempt.getSessionId() + "/student-status",
-                    new RealtimeStudentStatusMessage(
-                            attempt.getSessionId(), attempt.getId(), attempt.getStudentId(),
-                            attempt.getStatus(), attempt.getRiskScore(), openAlerts, signal, now
-                    )
-            );
-        } catch (Exception ignored) {
-        }
+        int openAlerts = (int) alertRepository.findByAttemptIdOrderByLastSeenAtDesc(attempt.getId()).stream()
+                .filter(a -> "OPEN".equals(a.getStatus()) || "ACKNOWLEDGED".equals(a.getStatus()))
+                .count();
+        RealtimeStudentStatusMessage payload = new RealtimeStudentStatusMessage(
+                attempt.getSessionId(), attempt.getId(), attempt.getStudentId(),
+                attempt.getStatus(), attempt.getRiskScore(), openAlerts, signal, now);
+        afterCommit(() -> messagingTemplate.convertAndSend(
+                "/topic/sessions/" + payload.sessionId() + "/student-status", payload));
     }
 
     private boolean isFaceRequired(ExamSessionEntity session) {

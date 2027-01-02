@@ -16,5 +16,6 @@
   --shadow: none;
   --sidebar-width: 240px;
   --header-height: 52px;
+  --font-sans: Inter, 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 

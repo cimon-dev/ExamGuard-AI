@@ -1,5 +1,6 @@
 import { Client, type IMessage } from '@stomp/stompjs';
 import { http } from '@/lib/http';
+import { refreshConnectToken } from '@/lib/stomp';
 
 export type SeverityLevel = 'INFO' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 export type AlertStatus = 'OPEN' | 'ACKNOWLEDGED' | 'FALSE_POSITIVE' | 'CONFIRMED_REVIEW';
@@ -24,7 +25,7 @@ export interface BrowserEventsBatchResponse {
 
 export interface AiFrameResponse {
   attemptId: string;
-  status: 'OK' | 'NO_FACE' | 'MULTIPLE_FACES' | 'OBSTRUCTED' | 'SERVICE_UNAVAILABLE';
+  status: 'OK' | 'NO_FACE' | 'MULTIPLE_FACES' | 'OBSTRUCTED' | 'UNREADABLE_FRAME' | 'SERVICE_UNAVAILABLE';
   faceCount: number;
   identityMatched: boolean | null;
   confirmationRequired: boolean;
@@ -194,6 +195,7 @@ export function createSessionStompClient(params: {
     connectHeaders: {
       Authorization: `Bearer ${params.accessToken}`,
     },
+    beforeConnect: refreshConnectToken,
     reconnectDelay: 4000,
     heartbeatIncoming: 15000,
     heartbeatOutgoing: 15000,

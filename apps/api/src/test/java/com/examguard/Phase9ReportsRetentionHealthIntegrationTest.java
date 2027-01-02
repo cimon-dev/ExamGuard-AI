@@ -73,7 +73,7 @@ class Phase9ReportsRetentionHealthIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String uid = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
-        return new UserAuth(uid, loginAs(username, "Pass@123456").token());
+        return new UserAuth(uid, TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", username, "Pass@123456"));
     }
 
     private static String makeValidJpegBase64() throws Exception {

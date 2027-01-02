@@ -43,6 +43,10 @@ public class ExamAttemptEntity {
     @Column(name = "paused_at")
     private Instant pausedAt;
 
+    /** True when the whole session was paused, false when this student was paused on their own. */
+    @Column(name = "paused_with_session", nullable = false)
+    private boolean pausedWithSession = false;
+
     @Column(name = "accumulated_pause_seconds", nullable = false)
     private int accumulatedPauseSeconds = 0;
 
@@ -60,6 +64,13 @@ public class ExamAttemptEntity {
 
     @Column(name = "risk_score", nullable = false, precision = 5, scale = 2)
     private BigDecimal riskScore = BigDecimal.ZERO;
+
+    /** Set while a teacher is waiting for the student to re-verify their face mid-exam. */
+    @Column(name = "reverify_requested_at")
+    private Instant reverifyRequestedAt;
+
+    @Column(name = "reverify_reason", length = 500)
+    private String reverifyReason;
 
     @Version
     @Column(name = "version", nullable = false)
@@ -93,6 +104,8 @@ public class ExamAttemptEntity {
     public void setDeadlineAt(Instant deadlineAt) { this.deadlineAt = deadlineAt; }
     public Instant getPausedAt() { return pausedAt; }
     public void setPausedAt(Instant pausedAt) { this.pausedAt = pausedAt; }
+    public boolean isPausedWithSession() { return pausedWithSession; }
+    public void setPausedWithSession(boolean pausedWithSession) { this.pausedWithSession = pausedWithSession; }
     public int getAccumulatedPauseSeconds() { return accumulatedPauseSeconds; }
     public void setAccumulatedPauseSeconds(int accumulatedPauseSeconds) { this.accumulatedPauseSeconds = accumulatedPauseSeconds; }
     public int getExtendedSeconds() { return extendedSeconds; }
@@ -105,6 +118,10 @@ public class ExamAttemptEntity {
     public void setLastHeartbeatAt(Instant lastHeartbeatAt) { this.lastHeartbeatAt = lastHeartbeatAt; }
     public BigDecimal getRiskScore() { return riskScore; }
     public void setRiskScore(BigDecimal riskScore) { this.riskScore = riskScore; }
+    public Instant getReverifyRequestedAt() { return reverifyRequestedAt; }
+    public void setReverifyRequestedAt(Instant reverifyRequestedAt) { this.reverifyRequestedAt = reverifyRequestedAt; }
+    public String getReverifyReason() { return reverifyReason; }
+    public void setReverifyReason(String reverifyReason) { this.reverifyReason = reverifyReason; }
     public long getVersion() { return version; }
     public void setVersion(long version) { this.version = version; }
     public Instant getCreatedAt() { return createdAt; }

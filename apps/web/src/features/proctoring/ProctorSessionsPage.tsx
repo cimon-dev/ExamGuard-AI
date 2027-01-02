@@ -32,15 +32,15 @@ export function ProctorSessionsPage() {
       {
         accessorKey: 'code',
         header: 'Mã ca',
-        cell: ({ row }) => <span className="font-mono text-[13px] font-medium text-ink">{row.original.code}</span>,
+        cell: ({ row }) => <span className="font-medium">{row.original.code}</span>,
       },
       {
         accessorKey: 'title',
         header: 'Ca thi / Đề thi',
         cell: ({ row }) => (
           <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.title}</div>
-            <div className="text-[11px] text-muted">{row.original.examTitle}</div>
+            <div className="font-medium">{row.original.title}</div>
+            <div className="text-[12px] leading-4 text-muted">{row.original.examTitle}</div>
           </div>
         ),
       },
@@ -48,15 +48,16 @@ export function ProctorSessionsPage() {
         accessorKey: 'status',
         header: 'Trạng thái',
         cell: ({ row }) => {
-          const meta = STATUS_META[row.original.status] ?? { label: row.original.status, tone: 'neutral' as const };
+          const meta = STATUS_META[row.original.status] ?? { label: 'Khác', tone: 'neutral' as const };
           return <StatusTag tone={meta.tone} label={meta.label} />;
         },
       },
       {
         accessorKey: 'activeAttemptCount',
         header: 'Đang thi / Tổng',
+        meta: { align: 'right' },
         cell: ({ row }) => (
-          <span className="tabular-nums text-[13px]">
+          <span>
             {row.original.activeAttemptCount} / {row.original.studentCount}
           </span>
         ),
@@ -64,8 +65,9 @@ export function ProctorSessionsPage() {
       {
         accessorKey: 'openAlertCount',
         header: 'Tín hiệu cần xem',
+        meta: { align: 'right' },
         cell: ({ row }) => (
-          <span className={`tabular-nums text-[13px] font-medium ${row.original.openAlertCount > 0 ? 'text-status-warning' : 'text-muted'}`}>
+          <span className={row.original.openAlertCount > 0 ? 'font-medium' : 'text-muted'}>
             {row.original.openAlertCount}
           </span>
         ),
@@ -74,10 +76,12 @@ export function ProctorSessionsPage() {
         id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) => (
-          <Button variant="primary" size="sm" onClick={() => navigate(`/proctor/sessions/${row.original.sessionId}`)}>
-            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Mở giám sát</span>
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            <Button variant="secondary" size="row" onClick={() => navigate(`/proctor/sessions/${row.original.sessionId}`)}>
+              <Eye className="h-4 w-4" aria-hidden="true" />
+              <span>Mở giám sát</span>
+            </Button>
+          </div>
         ),
       },
     ],

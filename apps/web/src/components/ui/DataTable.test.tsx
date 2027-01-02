@@ -38,5 +38,13 @@ describe('DataTable', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Trang sau' }));
     expect(onPageChange).toHaveBeenCalledWith(1);
   });
-});
 
+  it('goes back to the last page when the current page has become empty', () => {
+    const onPageChange = vi.fn();
+    const pagination = { page: 2, size: 10, totalItems: 20, totalPages: 2, onPageChange };
+    const { rerender } = render(<DataTable columns={columns} data={[]} fetching pagination={pagination} />);
+    expect(onPageChange).not.toHaveBeenCalled();
+    rerender(<DataTable columns={columns} data={[]} pagination={pagination} />);
+    expect(onPageChange).toHaveBeenCalledWith(1);
+  });
+});

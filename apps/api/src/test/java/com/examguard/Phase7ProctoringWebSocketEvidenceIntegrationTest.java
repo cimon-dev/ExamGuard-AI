@@ -84,7 +84,7 @@ class Phase7ProctoringWebSocketEvidenceIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String uid = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
-        return new UserAuth(uid, loginAs(username, "Pass@123456").token());
+        return new UserAuth(uid, TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", username, "Pass@123456"));
     }
 
     private static String makeValidJpegBase64() throws Exception {
@@ -422,5 +422,12 @@ class Phase7ProctoringWebSocketEvidenceIntegrationTest {
         proctorSub.setUser(StompHeaderAccessor.wrap(proctorConnected).getUser());
         proctorSub.setDestination("/topic/sessions/" + sessionId + "/alerts");
         assertThat(wsInterceptor.preSend(MessageBuilder.createMessage(new byte[0], proctorSub.getMessageHeaders()), dummyChannel)).isNotNull();
+
+        // Nobody may write to a topic directly, or they could forge server commands to a student
+        StompHeaderAccessor forged = StompHeaderAccessor.create(StompCommand.SEND);
+        forged.setUser(StompHeaderAccessor.wrap(proctorConnected).getUser());
+        forged.setDestination("/topic/sessions/" + sessionId + "/alerts");
+        assertThatThrownBy(() -> wsInterceptor.preSend(MessageBuilder.createMessage(new byte[0], forged.getMessageHeaders()), dummyChannel))
+                .isInstanceOf(AccessDeniedException.class);
     }
 }

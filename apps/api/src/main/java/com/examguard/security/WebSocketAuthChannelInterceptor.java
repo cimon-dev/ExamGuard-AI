@@ -74,6 +74,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             handleConnect(accessor);
         } else if (StompCommand.SUBSCRIBE.equals(command)) {
             handleSubscribe(accessor);
+        } else if (StompCommand.SEND.equals(command)) {
+            // Clients only listen. A message sent straight to a broker topic would reach others as if the server wrote it.
+            throw new AccessDeniedException("STOMP SEND is not supported");
         }
         return message;
     }
@@ -90,6 +93,10 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         ExamGuardPrincipal principal = tokenProvider.parseAccessToken(token);
         if (principal == null || redisSecurityStore.isTokenFamilyRevoked(principal.tokenFamilyId())) {
             throw new AccessDeniedException("Invalid or revoked access token");
+        }
+
+        if (principal.mustChangePassword()) {
+            throw new AccessDeniedException("Password must be changed first");
         }
 
         List<GrantedAuthority> authorities = new ArrayList<>();

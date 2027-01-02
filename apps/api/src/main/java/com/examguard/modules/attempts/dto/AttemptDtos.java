@@ -40,7 +40,10 @@ public final class AttemptDtos {
             Instant startedAt,
             Instant deadlineAt,
             long remainingSeconds,
-            boolean duplicateDeviceDetected
+            boolean duplicateDeviceDetected,
+            Instant sessionStartsAt,
+            Instant reverifyRequestedAt,
+            String reverifyReason
     ) {}
 
     // Physically omits isCorrect and explanationSnapshot (Security invariant #9)
@@ -119,7 +122,9 @@ public final class AttemptDtos {
             String status,
             Instant serverNow,
             Instant deadlineAt,
-            long remainingSeconds
+            long remainingSeconds,
+            Instant reverifyRequestedAt,
+            String reverifyReason
     ) {}
 
     public record SubmitAttemptRequest(

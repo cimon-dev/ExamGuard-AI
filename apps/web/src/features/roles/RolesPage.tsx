@@ -4,6 +4,7 @@ import { RoleShell } from '@/app/layouts/RoleShell';
 import { Button, Checkbox, ConfirmActionDialog, ErrorState, LoadingState, useToast } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { extractUserError } from '@/lib/error-messages';
+import { labelOf, PERMISSION_MODULE_LABELS } from '@/lib/labels';
 import { rolesApi, type PermissionItem } from './roles.api';
 
 export function RolesPage() {
@@ -16,6 +17,7 @@ export function RolesPage() {
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [draftPerms, setDraftPerms] = useState<Set<string>>(new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingRoleId, setPendingRoleId] = useState<string | null>(null);
 
   const activeRole = useMemo(() => {
     const list = rolesQuery.data ?? [];
@@ -28,6 +30,19 @@ export function RolesPage() {
       setDraftPerms(new Set(activeRole.permissionCodes));
     }
   }, [activeRole]);
+
+  // Lượt render đầu chưa nạp quyền vào bản nháp, nên chỉ so sánh khi vai trò đã được chọn.
+  const isDirty =
+    activeRole !== null &&
+    selectedRoleId === activeRole.id &&
+    (draftPerms.size !== activeRole.permissionCodes.length ||
+      activeRole.permissionCodes.some((code) => !draftPerms.has(code)));
+
+  const selectRole = (roleId: string) => {
+    if (roleId === activeRole?.id) return;
+    if (isDirty) setPendingRoleId(roleId);
+    else setSelectedRoleId(roleId);
+  };
 
   const groupedPermissions = useMemo(() => {
     const map = new Map<string, PermissionItem[]>();
@@ -79,21 +94,21 @@ export function RolesPage() {
       pageTitle="Phân quyền hệ thống"
       pageActions={
         activeRole ? (
-          <Button variant="primary" size="sm" onClick={() => setConfirmOpen(true)}>
-            Lưu quyền ({activeRole.code})
+          <Button variant="primary" size="sm" disabled={!isDirty} onClick={() => setConfirmOpen(true)}>
+            Lưu thay đổi
           </Button>
         ) : null
       }
     >
       <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-5">
         <section className="border border-line bg-page h-fit">
-          <div className="px-3 py-2.5 border-b border-line bg-subtle text-[13px] font-medium">Vai trò</div>
+          <div className="px-3 py-2.5 border-b border-line bg-subtle text-[13px] font-semibold">Vai trò</div>
           <div className="flex flex-col">
             {(rolesQuery.data ?? []).map((role) => (
               <button
                 key={role.id}
                 type="button"
-                onClick={() => setSelectedRoleId(role.id)}
+                onClick={() => selectRole(role.id)}
                 className={cn(
                   'px-3 py-2.5 text-left border-b border-line last:border-b-0 border-l-2 cursor-pointer transition-colors',
                   role.id === activeRole?.id
@@ -102,7 +117,7 @@ export function RolesPage() {
                 )}
               >
                 <div className="text-[14px]">{role.name}</div>
-                <div className="text-[12px] text-muted">{role.code} — {role.permissionCodes.length} quyền</div>
+                <div className="text-[12px] leading-4 font-normal text-muted">{role.permissionCodes.length} quyền</div>
               </button>
             ))}
           </div>
@@ -110,31 +125,30 @@ export function RolesPage() {
 
         <section className="border border-line bg-page">
           <div className="px-4 py-2.5 border-b border-line bg-subtle flex items-center justify-between">
-            <span className="text-[13px] font-medium">
-              Ma trận quyền: {activeRole?.name} ({activeRole?.code})
-            </span>
+            <span className="text-[13px] font-semibold">{`Quyền của ${activeRole?.name ?? '—'}`}</span>
             <span className="text-[12px] text-muted tabular-nums">Đã chọn {draftPerms.size} quyền</span>
           </div>
           <div className="divide-y divide-line">
             {groupedPermissions.map(([moduleName, perms]) => (
               <div key={moduleName} className="p-4">
-                <div className="text-[12px] font-semibold uppercase tracking-wide text-muted mb-2.5">{moduleName}</div>
+                <div className="text-[13px] font-semibold mb-2.5">{labelOf(PERMISSION_MODULE_LABELS, moduleName)}</div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   {perms.map((p) => (
-                    <Checkbox
-                      key={p.code}
-                      id={`perm-${p.code}`}
-                      label={`${p.code}${p.description ? ` — ${p.description}` : ''}`}
-                      checked={draftPerms.has(p.code)}
-                      onChange={(e) => {
-                        setDraftPerms((prev) => {
-                          const next = new Set(prev);
-                          if (e.target.checked) next.add(p.code);
-                          else next.delete(p.code);
-                          return next;
-                        });
-                      }}
-                    />
+                    <div key={p.code} title={p.code}>
+                      <Checkbox
+                        id={`perm-${p.code}`}
+                        label={p.description ?? 'Quyền chưa có mô tả'}
+                        checked={draftPerms.has(p.code)}
+                        onChange={(e) => {
+                          setDraftPerms((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(p.code);
+                            else next.delete(p.code);
+                            return next;
+                          });
+                        }}
+                      />
+                    </div>
                   ))}
                 </div>
               </div>
@@ -147,11 +161,26 @@ export function RolesPage() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title="Lưu thay đổi phân quyền"
-        consequence={`Thay đổi quyền của vai trò ${activeRole?.code ?? ''} sẽ ảnh hưởng đến các phiên đăng nhập mới và được lưu vào nhật ký kiểm toán.`}
+        consequence={`Thay đổi quyền của vai trò ${activeRole?.name ?? ''} sẽ ảnh hưởng đến các phiên đăng nhập mới và được lưu vào nhật ký kiểm toán.`}
         confirmLabel="Xác nhận lưu"
         tone="warning"
         loading={saveMutation.isPending}
         onConfirm={(reason) => saveMutation.mutate(reason)}
+      />
+
+      <ConfirmActionDialog
+        open={pendingRoleId !== null}
+        onClose={() => setPendingRoleId(null)}
+        title="Bỏ thay đổi chưa lưu"
+        consequence={`Các quyền vừa sửa của vai trò ${activeRole?.name ?? ''} chưa được lưu và sẽ mất khi chuyển vai trò.`}
+        confirmLabel="Bỏ thay đổi"
+        cancelLabel="Tiếp tục sửa"
+        tone="warning"
+        requireReason={false}
+        onConfirm={() => {
+          setSelectedRoleId(pendingRoleId);
+          setPendingRoleId(null);
+        }}
       />
     </RoleShell>
   );

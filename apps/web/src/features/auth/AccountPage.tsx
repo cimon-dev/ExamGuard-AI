@@ -1,27 +1,21 @@
 import { useState } from 'react';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { useForm } from 'react-hook-form';
-import { z } from 'zod';
 import { RoleShell } from '@/app/layouts/RoleShell';
-import { Button, DataTable, FormField, InlineAlert, Input, StatusTag, Tabs, useToast } from '@/components/ui';
+import {
+  Button,
+  ConfirmActionDialog,
+  DataTable,
+  StatusTag,
+  Tabs,
+  useToast,
+} from '@/components/ui';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime } from '@/lib/format';
+import { deviceName, roleNames } from '@/lib/labels';
+import { ChangePasswordForm } from './ChangePasswordForm';
 import { authApi, type ActiveSessionItem, type LoginEventItem } from './auth.api';
 import { useAuthStore } from './auth.store';
-
-const changePwdSchema = z
-  .object({
-    currentPassword: z.string().min(1, 'Vui lòng nhập mật khẩu hiện tại.'),
-    newPassword: z.string().min(8, 'Mật khẩu mới cần tối thiểu 8 ký tự.'),
-    confirmPassword: z.string().min(8, 'Vui lòng xác nhận mật khẩu mới.'),
-  })
-  .refine((d) => d.newPassword === d.confirmPassword, {
-    message: 'Mật khẩu xác nhận không khớp.',
-    path: ['confirmPassword'],
-  });
-
-type ChangePwdValues = z.infer<typeof changePwdSchema>;
 
 export function AccountPage() {
   const user = useAuthStore((s) => s.user);
@@ -29,25 +23,7 @@ export function AccountPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState('profile');
   const [historyPage, setHistoryPage] = useState(0);
-  const [pwdError, setPwdError] = useState<string | null>(null);
-
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors },
-  } = useForm<ChangePwdValues>({ resolver: zodResolver(changePwdSchema) });
-
-  const changePwdMutation = useMutation({
-    mutationFn: (v: ChangePwdValues) => authApi.changePassword({ currentPassword: v.currentPassword, newPassword: v.newPassword }),
-    onSuccess: () => {
-      notify('Đã đổi mật khẩu thành công.', 'success');
-      reset();
-      setPwdError(null);
-      void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
-    },
-    onError: (err) => setPwdError(extractUserError(err).message),
-  });
+  const [revokeTarget, setRevokeTarget] = useState<ActiveSessionItem | null>(null);
 
   const sessionsQuery = useQuery({
     queryKey: ['auth-sessions'],
@@ -59,6 +35,7 @@ export function AccountPage() {
     mutationFn: (sessionId: string) => authApi.revokeSession(sessionId),
     onSuccess: () => {
       notify('Đã thu hồi phiên đăng nhập.', 'info');
+      setRevokeTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
     },
     onError: (err) => notify(extractUserError(err).message, 'danger'),
@@ -68,6 +45,7 @@ export function AccountPage() {
     queryKey: ['auth-login-history', historyPage],
     queryFn: () => authApi.listLoginHistory(historyPage, 10),
     enabled: tab === 'history',
+    placeholderData: keepPreviousData,
   });
 
   const sessionColumns: ColumnDef<ActiveSessionItem, unknown>[] = [
@@ -75,12 +53,12 @@ export function AccountPage() {
     {
       accessorKey: 'userAgent',
       header: 'Thiết bị / Trình duyệt',
-      cell: ({ row }) => <span className="truncate block max-w-[340px]">{row.original.userAgent ?? '—'}</span>,
+      cell: ({ row }) => deviceName(row.original.userAgent),
     },
     {
       accessorKey: 'lastSeenAt',
       header: 'Hoạt động gần nhất',
-      cell: ({ row }) => <span className="tabular-nums">{new Date(row.original.lastSeenAt).toLocaleString('vi-VN')}</span>,
+      cell: ({ row }) => formatDateTime(row.original.lastSeenAt),
     },
     {
       id: 'state',
@@ -92,9 +70,11 @@ export function AccountPage() {
       header: 'Thao tác',
       cell: ({ row }) =>
         row.original.current ? null : (
-          <Button variant="secondary" size="sm" onClick={() => revokeMutation.mutate(row.original.id)}>
-            Thu hồi
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            <Button variant="ghost" size="row" onClick={() => setRevokeTarget(row.original)}>
+              Thu hồi
+            </Button>
+          </div>
         ),
     },
   ];
@@ -103,7 +83,7 @@ export function AccountPage() {
     {
       accessorKey: 'createdAt',
       header: 'Thời gian',
-      cell: ({ row }) => <span className="tabular-nums">{new Date(row.original.createdAt).toLocaleString('vi-VN')}</span>,
+      cell: ({ row }) => formatDateTime(row.original.createdAt),
     },
     {
       accessorKey: 'success',
@@ -114,7 +94,7 @@ export function AccountPage() {
     {
       accessorKey: 'userAgent',
       header: 'Trình duyệt',
-      cell: ({ row }) => <span className="truncate block max-w-[360px]">{row.original.userAgent ?? '—'}</span>,
+      cell: ({ row }) => deviceName(row.original.userAgent),
     },
   ];
 
@@ -132,10 +112,10 @@ export function AccountPage() {
         />
 
         {tab === 'profile' && user && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <section className="border border-line p-5 bg-page">
-              <h2 className="text-[15px] font-semibold mb-4">Thông tin tài khoản</h2>
-              <dl className="grid grid-cols-[140px_1fr] gap-y-2.5 text-[14px]">
+          <div className="flex flex-col gap-5 max-w-[560px]">
+            <section className="flex flex-col gap-3">
+              <h2 className="text-[13px] leading-5 font-semibold text-ink">Thông tin tài khoản</h2>
+              <dl className="grid grid-cols-[140px_minmax(0,1fr)] gap-y-2 break-words">
                 <dt className="text-muted">Họ và tên</dt>
                 <dd className="font-medium">{user.fullName}</dd>
                 <dt className="text-muted">Tài khoản</dt>
@@ -145,32 +125,19 @@ export function AccountPage() {
                 <dt className="text-muted">Mã SV / CB</dt>
                 <dd>{user.studentOrStaffCode ?? '—'}</dd>
                 <dt className="text-muted">Vai trò</dt>
-                <dd>{user.roles.join(', ')}</dd>
+                <dd>{roleNames(user.roles)}</dd>
               </dl>
             </section>
 
-            <form
-              noValidate
-              onSubmit={handleSubmit((v) => changePwdMutation.mutate(v))}
-              className="border border-line p-5 bg-page flex flex-col gap-3"
-            >
-              <h2 className="text-[15px] font-semibold">Đổi mật khẩu</h2>
-              {pwdError && <InlineAlert tone="danger" message={pwdError} />}
-              <FormField label="Mật khẩu hiện tại" htmlFor="cp-cur" required error={errors.currentPassword?.message}>
-                <Input id="cp-cur" type="password" hasError={Boolean(errors.currentPassword)} {...register('currentPassword')} />
-              </FormField>
-              <FormField label="Mật khẩu mới" htmlFor="cp-new" required error={errors.newPassword?.message}>
-                <Input id="cp-new" type="password" hasError={Boolean(errors.newPassword)} {...register('newPassword')} />
-              </FormField>
-              <FormField label="Xác nhận mật khẩu mới" htmlFor="cp-cfm" required error={errors.confirmPassword?.message}>
-                <Input id="cp-cfm" type="password" hasError={Boolean(errors.confirmPassword)} {...register('confirmPassword')} />
-              </FormField>
-              <div className="pt-2">
-                <Button type="submit" variant="primary" loading={changePwdMutation.isPending}>
-                  Cập nhật mật khẩu
-                </Button>
-              </div>
-            </form>
+            <section className="flex flex-col gap-4 max-w-[360px] border-t border-line pt-5">
+              <h2 className="text-[13px] leading-5 font-semibold text-ink">Đổi mật khẩu</h2>
+              <ChangePasswordForm
+                onChanged={() => {
+                  notify('Đã đổi mật khẩu thành công.', 'success');
+                  void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] });
+                }}
+              />
+            </section>
           </div>
         )}
 
@@ -190,6 +157,8 @@ export function AccountPage() {
             columns={historyColumns}
             data={historyQuery.data?.items ?? []}
             loading={historyQuery.isLoading}
+            fetching={historyQuery.isPlaceholderData}
+            refreshing={historyQuery.isFetching}
             errorMessage={historyQuery.error ? extractUserError(historyQuery.error).message : null}
             onRetry={() => void historyQuery.refetch()}
             emptyMessage="Chưa có lịch sử đăng nhập."
@@ -207,6 +176,19 @@ export function AccountPage() {
           />
         )}
       </div>
+
+      <ConfirmActionDialog
+        open={Boolean(revokeTarget)}
+        onClose={() => setRevokeTarget(null)}
+        title="Thu hồi phiên đăng nhập"
+        consequence={`${deviceName(revokeTarget?.userAgent)}${revokeTarget?.ipAddress ? ` (IP ${revokeTarget.ipAddress})` : ''} sẽ bị đăng xuất và phải đăng nhập lại.`}
+        confirmLabel="Thu hồi"
+        requireReason={false}
+        loading={revokeMutation.isPending}
+        onConfirm={() => {
+          if (revokeTarget) revokeMutation.mutate(revokeTarget.id);
+        }}
+      />
     </RoleShell>
   );
 }

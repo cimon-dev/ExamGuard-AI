@@ -15,12 +15,15 @@ import com.examguard.modules.roles.entity.PermissionEntity;
 import com.examguard.modules.roles.entity.RoleEntity;
 import com.examguard.modules.roles.entity.UserPermissionOverrideEntity;
 import com.examguard.modules.roles.repository.UserPermissionOverrideRepository;
+import com.examguard.modules.system.service.SystemSettingReader;
 import com.examguard.modules.users.entity.UserEntity;
 import com.examguard.modules.users.repository.UserRepository;
 import com.examguard.security.ExamGuardPrincipal;
 import com.examguard.security.JwtTokenProvider;
 import com.examguard.security.RedisSecurityStore;
 import com.examguard.security.SecurityUtils;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -42,8 +45,8 @@ import java.util.stream.Collectors;
 public class AuthService {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
-    private static final int MAX_FAILED_LOGINS = 5;
-    private static final Duration LOCKOUT_DURATION = Duration.ofMinutes(15);
+    private static final int DEFAULT_MAX_FAILED_LOGINS = 5;
+    private static final int DEFAULT_LOCKOUT_MINUTES = 15;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final UserRepository userRepository;
@@ -55,6 +58,8 @@ public class AuthService {
     private final JwtTokenProvider jwtTokenProvider;
     private final RedisSecurityStore redisSecurityStore;
     private final AuditService auditService;
+    private final SystemSettingReader settingsReader;
+    private final EntityManager entityManager;
     private final JavaMailSender mailSender;
 
     @Value("${app.smtp.enabled:false}")
@@ -76,6 +81,8 @@ public class AuthService {
             JwtTokenProvider jwtTokenProvider,
             RedisSecurityStore redisSecurityStore,
             AuditService auditService,
+            SystemSettingReader settingsReader,
+            EntityManager entityManager,
             ObjectProvider<JavaMailSender> mailSenderProvider
     ) {
         this.userRepository = userRepository;
@@ -87,6 +94,8 @@ public class AuthService {
         this.jwtTokenProvider = jwtTokenProvider;
         this.redisSecurityStore = redisSecurityStore;
         this.auditService = auditService;
+        this.settingsReader = settingsReader;
+        this.entityManager = entityManager;
         this.mailSender = mailSenderProvider.getIfAvailable();
     }
 
@@ -111,28 +120,30 @@ public class AuthService {
             throw new AppException(ErrorCode.AUTH_INVALID_CREDENTIALS, "Unknown username");
         }
 
-        if ("DISABLED".equals(user.getStatus())) {
-            recordLoginEvent(user.getId(), identifier, false, ErrorCode.AUTH_ACCOUNT_DISABLED.name(), clientIp, userAgent);
-            throw new AppException(ErrorCode.AUTH_ACCOUNT_DISABLED, "Account disabled");
-        }
-
         Instant now = Instant.now();
-        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
-            recordLoginEvent(user.getId(), identifier, false, ErrorCode.AUTH_ACCOUNT_LOCKED.name(), clientIp, userAgent);
-            throw new AppException(ErrorCode.AUTH_ACCOUNT_LOCKED, "Account temporarily locked");
-        }
+        rejectClosedAccount(user, now, identifier, clientIp, userAgent);
 
-        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+        // Checking the password is slow, so the row is locked only afterwards. Counting on fresh data keeps
+        // parallel guesses from slipping past the limit and parallel sign-ins from failing on each other.
+        String checkedHash = user.getPasswordHash();
+        boolean passwordMatches = passwordEncoder.matches(request.password(), checkedHash);
+        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        rejectClosedAccount(user, now, identifier, clientIp, userAgent);
+        passwordMatches &= checkedHash.equals(user.getPasswordHash()); // It may have been replaced meanwhile.
+
+        if (!passwordMatches) {
+            int maxFailedLogins = settingsReader.getInt("auth.max_failed_logins", DEFAULT_MAX_FAILED_LOGINS);
             int failures = user.getFailedLoginCount() + 1;
             user.setFailedLoginCount(failures);
-            if (failures >= MAX_FAILED_LOGINS) {
-                user.setLockedUntil(now.plus(LOCKOUT_DURATION));
+            if (failures >= maxFailedLogins) {
+                user.setLockedUntil(now.plus(Duration.ofMinutes(
+                        settingsReader.getInt("auth.lockout_minutes", DEFAULT_LOCKOUT_MINUTES))));
                 user.setStatus("LOCKED");
             }
             user.setUpdatedAt(now);
             userRepository.save(user);
             recordLoginEvent(user.getId(), identifier, false, ErrorCode.AUTH_INVALID_CREDENTIALS.name(), clientIp, userAgent);
-            if (failures >= MAX_FAILED_LOGINS) {
+            if (failures >= maxFailedLogins) {
                 throw new AppException(ErrorCode.AUTH_ACCOUNT_LOCKED, "Account locked due to failed attempts");
             }
             throw new AppException(ErrorCode.AUTH_INVALID_CREDENTIALS, "Password mismatch");
@@ -181,10 +192,24 @@ public class AuthService {
                 user.getUsername(),
                 userView.roles(),
                 userView.permissions(),
-                familyId
+                familyId,
+                user.isMustChangePassword()
         );
 
         return new TokenResponse(accessToken, rawRefresh, jwtTokenProvider.getAccessTtlSeconds(), userView);
+    }
+
+    private void rejectClosedAccount(UserEntity user, Instant now, String identifier, String clientIp, String userAgent) {
+        ErrorCode reason;
+        if ("DISABLED".equals(user.getStatus())) {
+            reason = ErrorCode.AUTH_ACCOUNT_DISABLED;
+        } else if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
+            reason = ErrorCode.AUTH_ACCOUNT_LOCKED;
+        } else {
+            return;
+        }
+        recordLoginEvent(user.getId(), identifier, false, reason.name(), clientIp, userAgent);
+        throw new AppException(reason, "Sign-in refused");
     }
 
     @Transactional(noRollbackFor = AppException.class)
@@ -203,7 +228,7 @@ public class AuthService {
                     "AUTH_REFRESH_REUSE_DETECTED",
                     "TOKEN_FAMILY",
                     current.getTokenFamilyId().toString(),
-                    "Refresh token reuse detected; entire token family revoked",
+                    "Phiên đăng nhập bị dùng lại, đã thu hồi toàn bộ phiên liên quan",
                     null,
                     Map.of("revokedFamilyId", current.getTokenFamilyId().toString())
             );
@@ -252,7 +277,8 @@ public class AuthService {
                 user.getUsername(),
                 userView.roles(),
                 userView.permissions(),
-                current.getTokenFamilyId()
+                current.getTokenFamilyId(),
+                user.isMustChangePassword()
         );
 
         return new TokenResponse(accessToken, nextRaw, jwtTokenProvider.getAccessTtlSeconds(), userView);
@@ -282,6 +308,9 @@ public class AuthService {
             throw new AppException(ErrorCode.AUTH_INVALID_CREDENTIALS, "Current password incorrect");
         }
         validatePasswordPolicy(request.newPassword());
+        if (request.newPassword().equals(request.currentPassword())) {
+            throw new AppException(ErrorCode.PASSWORD_UNCHANGED, "New password equals the current one");
+        }
 
         Instant now = Instant.now();
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
@@ -296,7 +325,7 @@ public class AuthService {
             }
         }
 
-        auditService.record("AUTH_CHANGE_PASSWORD", "USER", user.getId().toString(), "User changed password", null, null);
+        auditService.record("AUTH_CHANGE_PASSWORD", "USER", user.getId().toString(), "Người dùng tự đổi mật khẩu", null, null);
     }
 
     @Transactional(readOnly = true)
@@ -386,7 +415,7 @@ public class AuthService {
         userRepository.save(user);
 
         revokeAllSessionsForUser(user.getId(), now);
-        auditService.recordAs(user.getId(), "USER", "AUTH_RESET_PASSWORD", "USER", user.getId().toString(), "Password reset via token", null, null);
+        auditService.recordAs(user.getId(), "USER", "AUTH_RESET_PASSWORD", "USER", user.getId().toString(), "Đặt lại mật khẩu qua email", null, null);
     }
 
     @Transactional

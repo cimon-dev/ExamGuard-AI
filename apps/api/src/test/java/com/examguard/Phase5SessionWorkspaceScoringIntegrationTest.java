@@ -69,7 +69,7 @@ class Phase5SessionWorkspaceScoringIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String uid = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
-        return new UserAuth(uid, loginAs(username, "Pass@123456").token());
+        return new UserAuth(uid, TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", username, "Pass@123456"));
     }
 
     private record ExamFixture(String examVersionId, String q1SourceId, String q2SourceId, String manualPolicyId) {}

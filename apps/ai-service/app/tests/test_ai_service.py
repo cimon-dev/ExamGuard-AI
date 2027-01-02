@@ -101,6 +101,24 @@ def test_enroll_extract_ok_and_multiple_faces():
     assert res_multi.json()["embedding"] is None
 
 
+def test_unreadable_images_are_the_callers_fault():
+    client = TestClient(app)
+    headers = {"X-Service-Key": settings.ai_internal_secret}
+    app.state.face_adapter = FakeFaceAdapter(1)
+    app.state.liveness_analyzer = FakeLivenessAnalyzer(passed=True)
+
+    def sliver(width: int) -> str:
+        return base64.b64encode(cv2.imencode(".png", np.zeros((1, width, 3), np.uint8))[1].tobytes()).decode("ascii")
+
+    for broken in ("data:,", "AAAA", "not base64!", sliver(400), sliver(1300)):
+        res = client.post(
+            "/internal/v1/face/verify-liveness",
+            json={"challengeType": "BLINK", "framesBase64": [broken] * 5},
+            headers=headers,
+        )
+        assert res.status_code == 400, broken[:20]
+
+
 def test_verify_liveness_pass_and_fail():
     client = TestClient(app)
     headers = {"X-Service-Key": settings.ai_internal_secret}

@@ -12,5 +12,6 @@ public interface ExamSessionProctorRepository extends JpaRepository<ExamSessionP
     List<ExamSessionProctorEntity> findByUserIdOrderByAssignedAtDesc(UUID userId);
     Optional<ExamSessionProctorEntity> findBySessionIdAndUserId(UUID sessionId, UUID userId);
     boolean existsBySessionIdAndUserId(UUID sessionId, UUID userId);
+    boolean existsBySessionIdAndUserIdAndRoleType(UUID sessionId, UUID userId, String roleType);
 }
 

@@ -11,8 +11,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(({ className, hasE
       ref={ref}
       aria-invalid={hasError ? true : undefined}
       className={cn(
-        'w-full h-[38px] px-3 bg-page text-ink text-[14px] border placeholder:text-muted focus:outline-none focus:border-primary disabled:bg-subtle disabled:text-muted disabled:cursor-not-allowed',
-        hasError ? 'border-status-danger' : 'border-line',
+        'ui-control w-full h-[36px] px-3 bg-page text-ink text-[14px] border border-line-strong placeholder:text-muted transition-colors disabled:bg-subtle disabled:text-muted disabled:border-line disabled:cursor-not-allowed',
         className,
       )}
       {...props}

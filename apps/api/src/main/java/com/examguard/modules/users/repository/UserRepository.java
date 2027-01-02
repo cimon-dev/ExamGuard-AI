@@ -7,6 +7,8 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -20,6 +22,9 @@ public interface UserRepository extends JpaRepository<UserEntity, UUID>, JpaSpec
 
     @EntityGraph(attributePaths = {"profile", "roles", "roles.permissions"})
     Optional<UserEntity> findWithSecurityById(UUID id);
+
+    @EntityGraph(attributePaths = "profile")
+    List<UserEntity> findWithProfileByIdIn(Collection<UUID> ids);
 
     boolean existsByUsernameIgnoreCase(String username);
     boolean existsByEmailIgnoreCase(String email);

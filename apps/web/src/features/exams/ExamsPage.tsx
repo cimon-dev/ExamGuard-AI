@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Plus, Shield, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -11,9 +11,12 @@ import {
   DataTable,
   Dialog,
   Drawer,
+  EmptyState,
+  ErrorState,
   FormField,
   InlineAlert,
   Input,
+  LoadingState,
   Select,
   StatusTag,
   Switch,
@@ -21,7 +24,9 @@ import {
 } from '@/components/ui';
 import { orgApi } from '@/features/organization/org.api';
 import { questionsApi } from '@/features/questions/questions.api';
+import { cn } from '@/lib/cn';
 import { extractUserError } from '@/lib/error-messages';
+import { DIFFICULTY_LABELS, labelOf } from '@/lib/labels';
 import { examsApi, type BlueprintRule, type ExamSummaryItem } from './exams.api';
 
 const STATUS_META: Record<ExamSummaryItem['status'], { label: string; tone: 'success' | 'warning' | 'neutral' }> = {
@@ -104,6 +109,7 @@ export function ExamsPage() {
         page,
         size: pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const subjectNameById = useMemo(() => {
@@ -205,6 +211,9 @@ export function ExamsPage() {
     onError: (err) => notify(extractUserError(err).message, 'danger'),
   });
 
+  // `mutate` giữ nguyên qua các lần vẽ; đưa cả cloneMutation vào deps thì bảng dựng lại mọi ô và mất tiêu điểm.
+  const { mutate: cloneExam } = cloneMutation;
+
   const archiveMutation = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) => examsApi.archive(id, reason),
     onSuccess: () => {
@@ -250,7 +259,7 @@ export function ExamsPage() {
         cell: ({ row }) => (
           <button
             type="button"
-            className="font-mono text-[13px] font-medium text-primary hover:underline"
+            className="whitespace-nowrap font-medium text-primary hover:underline"
             onClick={() => navigate(`/teacher/exams/${row.original.id}`)}
           >
             {row.original.code}
@@ -262,16 +271,17 @@ export function ExamsPage() {
         header: 'Tiêu đề đề thi',
         cell: ({ row }) => (
           <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.title}</div>
-            <div className="text-[11px] text-muted">{subjectNameById.get(row.original.subjectId) ?? '—'}</div>
+            <div className="font-medium">{row.original.title}</div>
+            <div className="text-[12px] leading-4 text-muted">{subjectNameById.get(row.original.subjectId) ?? '—'}</div>
           </div>
         ),
       },
       {
         id: 'questions',
         header: 'Câu / Điểm',
+        meta: { align: 'right', className: 'whitespace-nowrap' },
         cell: ({ row }) => (
-          <span className="tabular-nums text-[13px]">
+          <span>
             {row.original.questionCount} câu · {row.original.totalPoints} đ
           </span>
         ),
@@ -279,13 +289,14 @@ export function ExamsPage() {
       {
         accessorKey: 'durationMinutes',
         header: 'Thời lượng',
-        cell: ({ row }) => <span className="tabular-nums text-[13px]">{row.original.durationMinutes} phút</span>,
+        meta: { align: 'right', className: 'whitespace-nowrap' },
+        cell: ({ row }) => <span>{row.original.durationMinutes} phút</span>,
       },
       {
         accessorKey: 'currentVersionNo',
         header: 'Phiên bản',
         cell: ({ row }) => (
-          <span className="tabular-nums text-[12px] text-muted">
+          <span className="text-muted">
             v{row.original.currentVersionNo} ({row.original.variantCount} mã)
           </span>
         ),
@@ -304,15 +315,15 @@ export function ExamsPage() {
         cell: ({ row }) => {
           const item = row.original;
           return (
-            <div className="flex items-center gap-1.5">
-              <Button variant="ghost" size="sm" onClick={() => navigate(`/teacher/exams/${item.id}`)}>
+            <div className="flex items-center justify-end gap-1">
+              <Button variant="ghost" size="row" onClick={() => navigate(`/teacher/exams/${item.id}`)}>
                 Mở
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => cloneMutation.mutate(item.id)}>
+              <Button variant="ghost" size="row" onClick={() => cloneExam(item.id)}>
                 Nhân bản
               </Button>
               {item.status !== 'ARCHIVED' ? (
-                <Button variant="ghost" size="sm" onClick={() => setArchiveTarget(item)}>
+                <Button variant="ghost" size="row" onClick={() => setArchiveTarget(item)}>
                   Lưu trữ
                 </Button>
               ) : null}
@@ -321,14 +332,14 @@ export function ExamsPage() {
         },
       },
     ],
-    [navigate, subjectNameById, cloneMutation],
+    [navigate, subjectNameById, cloneExam],
   );
 
   return (
     <RoleShell
       pageTitle="Đề thi"
       pageActions={
-        <div className="flex items-center gap-2">
+        <>
           <Button variant="secondary" size="sm" onClick={() => setPolicyOpen(true)}>
             <Shield className="h-4 w-4" aria-hidden="true" />
             <span>Chính sách thi</span>
@@ -337,58 +348,60 @@ export function ExamsPage() {
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Tạo đề thi</span>
           </Button>
-        </div>
+        </>
       }
     >
-      {/* Filter Bar */}
-      <div className="mb-4 grid grid-cols-1 gap-2 border border-line bg-page p-3 md:grid-cols-3">
-        <Input
-          value={searchText}
-          onChange={(e) => {
-            setSearchText(e.target.value);
-            setPage(0);
-          }}
-          placeholder="Tìm theo mã hoặc tiêu đề đề thi..."
-          aria-label="Tìm đề thi"
-        />
-        <Select
-          value={subjectFilter}
-          onChange={(e) => {
-            setSubjectFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Lọc theo môn học"
-        >
-          <option value="">Tất cả môn học</option>
-          {(subjectsQuery.data ?? []).map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.code} — {s.name}
-            </option>
-          ))}
-        </Select>
-        <Select
-          value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Lọc theo trạng thái"
-        >
-          <option value="">Mọi trạng thái</option>
-          <option value="DRAFT">Nháp</option>
-          <option value="PUBLISHED">Đã phát hành</option>
-          <option value="ARCHIVED">Đã lưu trữ</option>
-        </Select>
-      </div>
-
-      {/* Main Table */}
       <DataTable
         columns={columns}
         data={examsQuery.data?.items ?? []}
+        getRowId={(item) => item.id}
         loading={examsQuery.isLoading}
+        fetching={examsQuery.isPlaceholderData}
+        refreshing={examsQuery.isFetching}
         errorMessage={examsQuery.error ? extractUserError(examsQuery.error).message : null}
         onRetry={() => void examsQuery.refetch()}
         emptyMessage="Chưa có đề thi nào. Bấm Tạo đề thi để dựng đề thủ công hoặc sinh theo khung đề."
+        searchValue={searchText}
+        onSearchChange={(value) => {
+          setSearchText(value);
+          setPage(0);
+        }}
+        searchLabel="Tìm đề thi"
+        searchPlaceholder="Tìm theo mã hoặc tiêu đề đề thi..."
+        filterSlot={
+          <>
+            <Select
+              value={subjectFilter}
+              onChange={(e) => {
+                setSubjectFilter(e.target.value);
+                setPage(0);
+              }}
+              aria-label="Lọc theo môn học"
+              className="w-full sm:w-[144px] text-[13px]"
+            >
+              <option value="">Tất cả môn học</option>
+              {(subjectsQuery.data ?? []).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code} — {s.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(0);
+              }}
+              aria-label="Lọc theo trạng thái"
+              className="w-full sm:w-[144px] text-[13px]"
+            >
+              <option value="">Mọi trạng thái</option>
+              <option value="DRAFT">Nháp</option>
+              <option value="PUBLISHED">Đã phát hành</option>
+              <option value="ARCHIVED">Đã lưu trữ</option>
+            </Select>
+          </>
+        }
         pagination={{
           page,
           size: pageSize,
@@ -426,6 +439,7 @@ export function ExamsPage() {
                 onChange={(e) => {
                   setSubjectId(e.target.value);
                   setSelectedQuestionIds([]);
+                  setBlueprintRules((prev) => prev.map((rule) => ({ ...rule, categoryId: '' })));
                 }}
               >
                 <option value="">Chọn môn học</option>
@@ -478,19 +492,23 @@ export function ExamsPage() {
             <div className="flex border border-line">
               <button
                 type="button"
+                aria-pressed={mode === 'BLUEPRINT'}
                 onClick={() => setMode('BLUEPRINT')}
-                className={`flex-1 px-3 py-2 text-[13px] font-medium ${
-                  mode === 'BLUEPRINT' ? 'bg-primary text-white' : 'bg-page text-ink hover:bg-subtle'
-                }`}
+                className={cn(
+                  'flex-1 px-3 py-2 text-[13px] transition-colors',
+                  mode === 'BLUEPRINT' ? 'bg-hover font-medium text-primary' : 'text-ink hover:bg-subtle',
+                )}
               >
                 Sinh theo khung đề (Blueprint)
               </button>
               <button
                 type="button"
+                aria-pressed={mode === 'MANUAL'}
                 onClick={() => setMode('MANUAL')}
-                className={`flex-1 px-3 py-2 text-[13px] font-medium border-l border-line ${
-                  mode === 'MANUAL' ? 'bg-primary text-white' : 'bg-page text-ink hover:bg-subtle'
-                }`}
+                className={cn(
+                  'flex-1 px-3 py-2 text-[13px] border-l border-line transition-colors',
+                  mode === 'MANUAL' ? 'bg-hover font-medium text-primary' : 'text-ink hover:bg-subtle',
+                )}
               >
                 Chọn câu hỏi thủ công
               </button>
@@ -574,7 +592,7 @@ export function ExamsPage() {
                           onClick={() => setBlueprintRules((prev) => prev.filter((_, i) => i !== idx))}
                           aria-label="Xóa dòng"
                         >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </Button>
                       ) : null}
                     </div>
@@ -587,22 +605,31 @@ export function ExamsPage() {
                     setBlueprintRules((prev) => [...prev, { categoryId: '', difficulty: 'MEDIUM', count: 1, pointsEach: 1 }])
                   }
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Plus className="h-4 w-4" aria-hidden="true" />
                   <span>Thêm tiêu chí</span>
                 </Button>
               </div>
             ) : (
               <div className="max-h-60 overflow-y-auto border border-line divide-y divide-line">
-                {(manualQuestionsQuery.data?.items ?? []).length === 0 ? (
-                  <div className="p-4 text-center text-[13px] text-muted">
-                    Chưa có câu hỏi đang dùng cho môn học này.
-                  </div>
+                {!subjectId ? (
+                  <EmptyState bare message="Chọn môn học để xem câu hỏi." />
+                ) : manualQuestionsQuery.isError && !manualQuestionsQuery.data ? (
+                  <ErrorState
+                    bare
+                    message={extractUserError(manualQuestionsQuery.error).message}
+                    onRetry={() => void manualQuestionsQuery.refetch()}
+                  />
+                ) : !manualQuestionsQuery.data ? (
+                  <LoadingState bare message="Đang tải câu hỏi..." />
+                ) : manualQuestionsQuery.data.items.length === 0 ? (
+                  <EmptyState bare message="Chưa có câu hỏi đang dùng cho môn học này." />
                 ) : (
-                  (manualQuestionsQuery.data?.items ?? []).map((q) => {
+                  manualQuestionsQuery.data.items.map((q) => {
                     const checked = selectedQuestionIds.includes(q.id);
                     return (
                       <label key={q.id} className="flex items-start gap-2.5 p-2.5 hover:bg-subtle cursor-pointer">
                         <Checkbox
+                          className="mt-0.5"
                           checked={checked}
                           onChange={() =>
                             setSelectedQuestionIds((prev) =>
@@ -612,8 +639,8 @@ export function ExamsPage() {
                         />
                         <div className="text-[13px] text-ink flex-1">
                           <div>{q.contentText}</div>
-                          <div className="text-[11px] text-muted">
-                            {q.difficulty} · {q.points} điểm
+                          <div className="text-[12px] leading-4 text-muted">
+                            {labelOf(DIFFICULTY_LABELS, q.difficulty)} · {q.points} điểm
                           </div>
                         </div>
                       </label>
@@ -648,21 +675,22 @@ export function ExamsPage() {
         }
       >
         <div className="space-y-3">
-          <FormField label="Tên chính sách" required>
-            <Input value={polName} onChange={(e) => setPolName(e.target.value)} placeholder="VD: Thi cuối kỳ giám sát nghiêm ngặt" />
+          <FormField label="Tên chính sách" htmlFor="pol-name" required>
+            <Input id="pol-name" value={polName} onChange={(e) => setPolName(e.target.value)} placeholder="VD: Thi cuối kỳ giám sát nghiêm ngặt" />
           </FormField>
           <div className="space-y-2 border-y border-line py-2.5">
             <Switch checked={polFace} onChange={setPolFace} label="Bắt buộc xác thực khuôn mặt trước khi vào thi" />
-            <Switch checked={polLiveness} onChange={setPolLiveness} label="Bắt buộc kiểm tra người thật (Active Liveness)" />
+            <Switch checked={polLiveness} onChange={setPolLiveness} label="Bắt buộc kiểm tra người thật" />
             <Switch checked={polContinuousAi} onChange={setPolContinuousAi} label="Giám sát AI định kỳ trong lúc làm bài" />
             <Switch checked={polFullscreen} onChange={setPolFullscreen} label="Yêu cầu toàn màn hình khi thi" />
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Chu kỳ kiểm tra AI (giây)">
-              <Input type="number" min="10" max="300" value={polInterval} onChange={(e) => setPolInterval(e.target.value)} />
+            <FormField label="Chu kỳ kiểm tra AI (giây)" htmlFor="pol-interval">
+              <Input id="pol-interval" type="number" min="10" max="300" value={polInterval} onChange={(e) => setPolInterval(e.target.value)} />
             </FormField>
-            <FormField label="Công bố kết quả">
+            <FormField label="Công bố kết quả" htmlFor="pol-release">
               <Select
+                id="pol-release"
                 value={polReleaseMode}
                 onChange={(e) => setPolReleaseMode(e.target.value as 'IMMEDIATE' | 'AFTER_SESSION_CLOSE' | 'MANUAL_PUBLISH')}
               >

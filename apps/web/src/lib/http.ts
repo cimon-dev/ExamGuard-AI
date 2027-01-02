@@ -90,10 +90,13 @@ export function createHttpClient(baseURL = '/api/v1'): AxiosInstance {
     async (error: unknown) => {
       if (axios.isAxiosError(error) && error.config) {
         const originalConfig = error.config as RetryableRequestConfig;
-        const isUnauthorized = error.response?.status === 401;
+        // After the first password change the old token still says "change it": a fresh one settles that too.
+        const needsFreshToken =
+          error.response?.status === 401 ||
+          (error.response?.data as { code?: string } | undefined)?.code === 'PASSWORD_CHANGE_REQUIRED';
         const isAuthEndpoint = originalConfig.url?.includes('/auth/login') || originalConfig.url?.includes('/auth/refresh');
 
-        if (isUnauthorized && !originalConfig._retry && !originalConfig.skipAuthRefresh && !isAuthEndpoint) {
+        if (needsFreshToken && !originalConfig._retry && !originalConfig.skipAuthRefresh && !isAuthEndpoint) {
           originalConfig._retry = true;
 
           if (!refreshPromise) {

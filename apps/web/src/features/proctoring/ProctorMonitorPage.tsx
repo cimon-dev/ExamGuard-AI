@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { ArrowLeft, Eye, Image as ImageIcon, RefreshCw } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Eye, Image as ImageIcon, RefreshCw } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
   Button,
@@ -16,22 +16,31 @@ import {
   LoadingState,
   Select,
   StatusTag,
+  SummaryStrip,
   Tabs,
   useToast,
 } from '@/components/ui';
 import { useAuthStore } from '@/features/auth/auth.store';
 import { authTokenStore } from '@/lib/auth-storage';
 import { extractUserError } from '@/lib/error-messages';
+import { formatTime } from '@/lib/format';
+import {
+  ALERT_STATUS_LABELS,
+  INTERVENTION_LABELS,
+  PROCTORING_ALERT_LABELS,
+  PROCTORING_EVENT_LABELS,
+  PROCTORING_SOURCE_LABELS,
+  labelOf,
+} from '@/lib/labels';
 import {
   createSessionStompClient,
   proctoringApi,
-  type AlertStatus,
   type AlertView,
   type MonitoredStudentItem,
   type ReviewDecision,
   type SessionMonitorResponse,
-  type SeverityLevel,
 } from './proctoring.api';
+import { SIGNAL_SEVERITY_META } from './severity';
 
 const ATTEMPT_STATUS_LABELS: Record<string, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
   NOT_STARTED: { label: 'Chưa vào thi', tone: 'neutral' },
@@ -49,31 +58,13 @@ const ATTEMPT_STATUS_LABELS: Record<string, { label: string; tone: 'neutral' | '
   EXPIRED: { label: 'Hết hạn', tone: 'neutral' },
 };
 
-const SEVERITY_TONE: Record<SeverityLevel, { label: string; tone: 'neutral' | 'info' | 'warning' | 'danger' }> = {
-  INFO: { label: 'Thông tin', tone: 'neutral' },
-  LOW: { label: 'Thấp', tone: 'info' },
-  MEDIUM: { label: 'Trung bình', tone: 'warning' },
-  HIGH: { label: 'Cao', tone: 'danger' },
-  CRITICAL: { label: 'Rất cao', tone: 'danger' },
-};
-
-const ALERT_STATUS_LABEL: Record<AlertStatus, string> = {
-  OPEN: 'Chờ xem xét',
-  ACKNOWLEDGED: 'Đã ghi nhận',
-  FALSE_POSITIVE: 'Báo nhầm (đã loại)',
-  CONFIRMED_REVIEW: 'Đã xác nhận xem xét',
-};
-
-const SIGNAL_TYPE_LABELS: Record<string, string> = {
-  FOCUS_LOSS_REPEATED: 'Rời tab / Mất tiêu điểm lặp lại',
-  FULLSCREEN_EXIT_REPEATED: 'Thoát chế độ toàn màn hình',
-  CAMERA_DISCONNECTED: 'Camera bị ngắt kết nối',
-  CAMERA_OBSTRUCTED: 'Camera bị che khuất / quá tối',
-  NO_FACE_PERSISTENT: 'Không thấy khuôn mặt liên tiếp',
-  MULTIPLE_FACES_PERSISTENT: 'Nhiều khuôn mặt trong khung hình',
-  IDENTITY_MISMATCH: 'Khuôn mặt chưa khớp mẫu đăng ký',
-  DEVTOOLS_HEURISTIC: 'Tín hiệu phụ mở DevTools (heuristic)',
-  CLIPBOARD_OR_SHORTCUT_REPEATED: 'Sao chép/dán hoặc phím tắt lặp lại',
+/** Tín hiệu gần nhất là mã cảnh báo khi tải trang, nhưng là mã sự kiện hoặc can thiệp khi cập nhật trực tiếp. */
+const LATEST_SIGNAL_LABELS = {
+  ...INTERVENTION_LABELS,
+  REVERIFY_PASSED: 'Đã xác thực lại',
+  REVERIFY_FAILED: 'Xác thực lại chưa đạt',
+  ...PROCTORING_EVENT_LABELS,
+  ...PROCTORING_ALERT_LABELS,
 };
 
 function EvidencePreview({ evidenceId }: { evidenceId: string }) {
@@ -106,7 +97,7 @@ function EvidencePreview({ evidenceId }: { evidenceId: string }) {
             setError('Liên kết xem ảnh đã hết hạn (60 giây). Bấm tải lại để xem.');
           }}
         />
-        <div className="text-[11px] text-muted">Liên kết có hiệu lực 60 giây và đã ghi nhật ký kiểm toán.</div>
+        <div className="text-[12px] leading-4 text-muted">Liên kết có hiệu lực 60 giây và đã ghi nhật ký kiểm toán.</div>
       </div>
     );
   }
@@ -115,7 +106,7 @@ function EvidencePreview({ evidenceId }: { evidenceId: string }) {
     <div className="pt-2 space-y-1.5">
       {error ? <InlineAlert tone="warning" message={error} /> : null}
       <Button variant="secondary" size="sm" loading={loading} onClick={() => void loadSignedUrl()}>
-        <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        <ImageIcon className="h-4 w-4" aria-hidden="true" />
         <span>Xem ảnh bằng chứng (60s)</span>
       </Button>
     </div>
@@ -124,7 +115,6 @@ function EvidencePreview({ evidenceId }: { evidenceId: string }) {
 
 export function ProctorMonitorPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
-  const navigate = useNavigate();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const accessToken = authTokenStore.getAccessToken();
@@ -241,8 +231,8 @@ export function ProctorMonitorPage() {
         header: 'Thí sinh',
         cell: ({ row }) => (
           <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.fullName}</div>
-            <div className="text-[11px] text-muted">
+            <div className="font-medium">{row.original.fullName}</div>
+            <div className="text-[12px] leading-4 text-muted">
               {row.original.username} {row.original.studentCode ? `· ${row.original.studentCode}` : ''} · Mã {row.original.assignedVariantCode}
             </div>
           </div>
@@ -253,7 +243,7 @@ export function ProctorMonitorPage() {
         header: 'Trạng thái',
         cell: ({ row }) => {
           const meta = ATTEMPT_STATUS_LABELS[row.original.attemptStatus] ?? {
-            label: row.original.attemptStatus,
+            label: 'Khác',
             tone: 'neutral' as const,
           };
           return <StatusTag tone={meta.tone} label={meta.label} />;
@@ -262,14 +252,11 @@ export function ProctorMonitorPage() {
       {
         accessorKey: 'riskScore',
         header: 'Điểm rủi ro',
+        meta: { align: 'right' },
         cell: ({ row }) => {
           const score = Number(row.original.riskScore ?? 0);
           return (
-            <span
-              className={`tabular-nums text-[13px] font-semibold ${
-                score >= 40 ? 'text-status-danger' : score >= 15 ? 'text-status-warning' : 'text-ink'
-              }`}
-            >
+            <span className={score >= 40 ? 'font-semibold text-status-danger' : 'font-semibold'}>
               {score.toFixed(0)} / 100
             </span>
           );
@@ -278,8 +265,9 @@ export function ProctorMonitorPage() {
       {
         accessorKey: 'openAlertCount',
         header: 'Tín hiệu mở',
+        meta: { align: 'right' },
         cell: ({ row }) => (
-          <span className={`tabular-nums text-[13px] ${row.original.openAlertCount > 0 ? 'font-medium text-status-warning' : 'text-muted'}`}>
+          <span className={row.original.openAlertCount > 0 ? 'font-medium' : 'text-muted'}>
             {row.original.openAlertCount}
           </span>
         ),
@@ -288,10 +276,10 @@ export function ProctorMonitorPage() {
         accessorKey: 'latestSignalType',
         header: 'Tín hiệu gần nhất',
         cell: ({ row }) => (
-          <div className="text-[12px] text-muted">
-            <div>{row.original.latestSignalType ? (SIGNAL_TYPE_LABELS[row.original.latestSignalType] ?? row.original.latestSignalType) : '—'}</div>
+          <div>
+            <div>{labelOf(LATEST_SIGNAL_LABELS, row.original.latestSignalType)}</div>
             {row.original.latestSignalAt ? (
-              <div className="tabular-nums text-[11px]">{new Date(row.original.latestSignalAt).toLocaleTimeString('vi-VN')}</div>
+              <div className="text-[12px] leading-4 text-muted">{formatTime(row.original.latestSignalAt, true)}</div>
             ) : null}
           </div>
         ),
@@ -301,111 +289,89 @@ export function ProctorMonitorPage() {
         header: 'Thao tác',
         cell: ({ row }) =>
           row.original.attemptId ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setSelectedAttemptId(row.original.attemptId);
-                setDrawerTab('alerts');
-                setReviewingAlertId(null);
-              }}
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Xem chi tiết</span>
-            </Button>
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                variant="secondary"
+                size="row"
+                onClick={() => {
+                  setSelectedAttemptId(row.original.attemptId);
+                  setDrawerTab('alerts');
+                  setReviewingAlertId(null);
+                }}
+              >
+                <Eye className="h-4 w-4" aria-hidden="true" />
+                <span>Xem chi tiết</span>
+              </Button>
+            </div>
           ) : (
-            <span className="text-[12px] text-muted">—</span>
+            <span className="text-muted">—</span>
           ),
       },
     ],
     [],
   );
 
-  if (monitorQuery.isLoading) {
+  if (!monitorQuery.data) {
     return (
-      <RoleShell pageTitle="Giám sát ca thi">
-        <LoadingState message="Đang tải dữ liệu giám sát ca thi..." />
-      </RoleShell>
-    );
-  }
-
-  if (monitorQuery.error || !monitorQuery.data) {
-    return (
-      <RoleShell pageTitle="Giám sát ca thi">
-        <ErrorState
-          message={monitorQuery.error ? extractUserError(monitorQuery.error).message : 'Không tải được dữ liệu giám sát.'}
-          onRetry={() => void monitorQuery.refetch()}
-        />
+      <RoleShell pageTitle="Giám sát ca thi" back="/proctor/sessions">
+        {monitorQuery.isLoading ? (
+          <LoadingState message="Đang tải dữ liệu giám sát ca thi..." />
+        ) : (
+          <ErrorState
+            message={monitorQuery.error ? extractUserError(monitorQuery.error).message : 'Không tải được dữ liệu giám sát.'}
+            onRetry={() => void monitorQuery.refetch()}
+          />
+        )}
       </RoleShell>
     );
   }
 
   const data = monitorQuery.data;
+  // Lần tải mới bị lỗi thì vẫn giữ số liệu cũ, nhưng không được báo là trực tiếp.
+  const isLive = wsConnected && !monitorQuery.isError;
   const canReview = Boolean(user?.permissions.includes('PROCTORING_REVIEW'));
 
   return (
     <RoleShell
       pageTitle={`Giám sát — ${data.sessionCode}`}
+      titleMeta={data.sessionTitle}
+      back="/proctor/sessions"
       pageActions={
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => navigate('/proctor/sessions')}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Danh sách ca</span>
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => void monitorQuery.refetch()}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Làm mới</span>
-          </Button>
-        </div>
+        <Button variant="secondary" size="sm" onClick={() => void monitorQuery.refetch()}>
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          <span>Làm mới</span>
+        </Button>
       }
     >
-      {/* Block 1: Single-line flat summary strip + filter bar */}
-      <div className="mb-4 border border-line bg-page divide-y divide-line">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-2.5 text-[13px]">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="font-medium text-ink">{data.sessionTitle}</span>
-            <span className="text-line">|</span>
-            <span className="tabular-nums text-muted">
-              Đang thi: <strong className="text-ink">{data.inProgressCount}</strong>
-            </span>
-            <span className="tabular-nums text-muted">
-              Đã nộp: <strong className="text-ink">{data.submittedCount}</strong>
-            </span>
-            <span className="tabular-nums text-muted">
-              Chờ duyệt: <strong className="text-ink">{data.requiresReviewCount}</strong>
-            </span>
-            <span className="tabular-nums text-muted">
-              Tín hiệu cần xem: <strong className="text-status-warning">{data.openAlertCount}</strong>
-            </span>
-          </div>
-          <StatusTag
-            tone={wsConnected ? 'success' : 'warning'}
-            label={wsConnected ? 'Trực tiếp' : 'Đang đồng bộ lại'}
-          />
-        </div>
+      <div className="space-y-4">
+        <SummaryStrip
+          items={[
+            { label: 'Đang thi', value: data.inProgressCount },
+            { label: 'Đã nộp', value: data.submittedCount },
+            { label: 'Chờ duyệt', value: data.requiresReviewCount },
+            { label: 'Tín hiệu cần xem', value: data.openAlertCount },
+          ]}
+          end={<StatusTag tone={isLive ? 'success' : 'warning'} label={isLive ? 'Trực tiếp' : 'Đang đồng bộ lại'} />}
+        />
 
-        <div className="flex flex-wrap items-center gap-4 px-4 py-2.5 bg-subtle">
-          <div className="w-full sm:w-72">
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tên, tài khoản hoặc mã SV..."
-              aria-label="Tìm thí sinh"
+        <DataTable
+          columns={columns}
+          data={filteredStudents}
+          getRowId={(student) => student.studentId}
+          emptyMessage="Không có thí sinh nào khớp bộ lọc hiện tại."
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchLabel="Tìm thí sinh"
+          searchPlaceholder="Tìm tên, tài khoản hoặc mã SV..."
+          filterSlot={
+            <Checkbox
+              label="Chỉ hiện thí sinh có tín hiệu bất thường"
+              checked={onlyWithAlerts}
+              onChange={(e) => setOnlyWithAlerts(e.target.checked)}
             />
-          </div>
-          <label className="flex items-center gap-2 text-[13px] text-ink cursor-pointer">
-            <Checkbox checked={onlyWithAlerts} onChange={(e) => setOnlyWithAlerts(e.target.checked)} />
-            <span>Chỉ hiện thí sinh có tín hiệu bất thường</span>
-          </label>
-        </div>
+          }
+        />
       </div>
-
-      {/* Block 2: Live Student Monitoring Table */}
-      <DataTable
-        columns={columns}
-        data={filteredStudents}
-        emptyMessage="Không có thí sinh nào khớp bộ lọc hiện tại."
-      />
 
       {/* Student Proctoring Detail Drawer */}
       <Drawer
@@ -415,28 +381,29 @@ export function ProctorMonitorPage() {
         widthClass="max-w-2xl"
       >
         {timelineQuery.isLoading ? (
-          <LoadingState message="Đang tải dòng thời gian giám sát..." />
-        ) : timelineQuery.error || !timelineQuery.data ? (
+          <LoadingState bare message="Đang tải dòng thời gian giám sát..." />
+        ) : !timelineQuery.data ? (
           <ErrorState
+            bare
             message={timelineQuery.error ? extractUserError(timelineQuery.error).message : 'Không tải được chi tiết.'}
             onRetry={() => void timelineQuery.refetch()}
           />
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center justify-between border border-line bg-subtle px-3.5 py-2.5 text-[13px]">
+            <div className="flex items-center justify-between gap-3 border border-line bg-subtle px-3 py-2.5 text-[13px]">
               <div>
                 <span className="text-muted">Điểm rủi ro tổng hợp: </span>
                 <strong className="tabular-nums text-ink">{Number(timelineQuery.data.riskScore).toFixed(0)} / 100</strong>
               </div>
-              <span className="text-[12px] text-muted">Tín hiệu bất thường cần xem xét</span>
+              <span className="text-[12px] leading-4 text-muted">Tín hiệu bất thường cần xem xét</span>
             </div>
 
             <Tabs
               activeId={drawerTab}
               onChange={setDrawerTab}
               items={[
-                { id: 'alerts', label: `Cảnh báo (${timelineQuery.data.alerts.length})` },
-                { id: 'events', label: `Dòng thời gian (${timelineQuery.data.events.length})` },
+                { id: 'alerts', label: 'Cảnh báo', count: timelineQuery.data.alerts.length },
+                { id: 'events', label: 'Dòng thời gian', count: timelineQuery.data.events.length },
               ]}
             />
 
@@ -448,23 +415,21 @@ export function ProctorMonitorPage() {
                   </div>
                 ) : (
                   timelineQuery.data.alerts.map((alert: AlertView) => {
-                    const sev = SEVERITY_TONE[alert.severity];
+                    const sev = SIGNAL_SEVERITY_META[alert.severity];
                     const exp = alert.explanation ?? {};
                     const isReviewing = reviewingAlertId === alert.id;
                     return (
-                      <div key={alert.id} className="border border-line bg-page p-3.5 space-y-2 text-[13px]">
+                      <div key={alert.id} className="border border-line bg-page p-3 space-y-2 text-[13px]">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-ink">
-                            {SIGNAL_TYPE_LABELS[alert.alertType] ?? alert.alertType}
-                          </span>
+                          <span className="font-medium text-ink">{labelOf(PROCTORING_ALERT_LABELS, alert.alertType)}</span>
                           <StatusTag tone={sev.tone} label={sev.label} />
                         </div>
 
-                        <div className="text-[12px] text-muted">
+                        <div className="text-muted">
                           {typeof exp.summary === 'string' ? exp.summary : 'Tín hiệu bất thường cần giám thị xem xét.'}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-4 border-t border-line pt-2 text-[12px] text-muted tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2 text-[12px] leading-4 text-muted tabular-nums">
                           <span>Số lần: {alert.signalCount}</span>
                           <span>
                             Đóng góp điểm rủi ro:{' '}
@@ -472,21 +437,21 @@ export function ProctorMonitorPage() {
                               +{Number(alert.riskContribution).toFixed(0)}
                             </strong>
                           </span>
-                          <span>Trạng thái: {ALERT_STATUS_LABEL[alert.status]}</span>
+                          <span>Trạng thái: {labelOf(ALERT_STATUS_LABELS, alert.status)}</span>
                         </div>
 
                         {alert.evidenceAssetId ? <EvidencePreview evidenceId={alert.evidenceAssetId} /> : null}
 
                         {canReview ? (
                           isReviewing ? (
-                            <div className="border-t border-line pt-3 space-y-2.5 bg-subtle p-3">
+                            <div className="border-t border-line pt-3 space-y-3">
                               <FormField label="Kết luận xem xét" htmlFor={`rev-dec-${alert.id}`} required>
                                 <Select
                                   id={`rev-dec-${alert.id}`}
                                   value={reviewDecision}
                                   onChange={(e) => setReviewDecision(e.target.value as ReviewDecision)}
                                 >
-                                  <option value="FALSE_POSITIVE">Báo nhầm (False Positive — trừ điểm rủi ro)</option>
+                                  <option value="FALSE_POSITIVE">Báo nhầm (trừ điểm rủi ro)</option>
                                   <option value="NORMAL">Bình thường (đã xác minh ổn định)</option>
                                   <option value="NEEDS_FOLLOWUP">Cần theo dõi thêm</option>
                                   <option value="ESCALATE_INCIDENT">Chuyển lập biên bản sự cố</option>
@@ -548,19 +513,17 @@ export function ProctorMonitorPage() {
                   <div className="p-4 text-center text-[13px] text-muted">Chưa có sự kiện nào được ghi nhận.</div>
                 ) : (
                   timelineQuery.data.events.map((ev) => {
-                    const sev = SEVERITY_TONE[ev.severity];
+                    const sev = SIGNAL_SEVERITY_META[ev.severity];
                     return (
-                      <div key={ev.id} className="flex items-center justify-between px-3 py-2 text-[12px]">
+                      <div key={ev.id} className="flex items-center justify-between gap-3 px-3 py-2 text-[13px]">
                         <div>
-                          <span className="font-mono text-ink">{ev.eventType}</span>
-                          <span className="ml-2 text-muted">({ev.source})</span>
-                          {ev.durationMs ? <span className="ml-2 text-muted tabular-nums">{Math.round(ev.durationMs / 1000)}s</span> : null}
+                          <span className="text-ink">{labelOf(PROCTORING_EVENT_LABELS, ev.eventType)}</span>
+                          <span className="ml-2 text-[12px] text-muted">({labelOf(PROCTORING_SOURCE_LABELS, ev.source)})</span>
+                          {ev.durationMs ? <span className="ml-2 text-[12px] text-muted tabular-nums">{Math.round(ev.durationMs / 1000)}s</span> : null}
                         </div>
                         <div className="flex items-center gap-3">
                           <StatusTag tone={sev.tone} label={sev.label} />
-                          <span className="tabular-nums text-muted">
-                            {new Date(ev.serverTimestamp).toLocaleTimeString('vi-VN')}
-                          </span>
+                          <span className="text-[12px] text-muted tabular-nums">{formatTime(ev.serverTimestamp, true)}</span>
                         </div>
                       </div>
                     );

@@ -114,12 +114,17 @@ public final class SessionDtos {
             Instant endsAt,
             int durationMinutes,
             String sessionStatus,
+            String accessStatus,
             String assignedVariantCode,
             boolean requireFaceVerification,
             boolean requireLiveness,
             UUID latestAttemptId,
             String latestAttemptStatus,
-            Instant latestSubmittedAt
+            Instant latestSubmittedAt,
+            /** The newest attempt that was handed in, even when the student has begun another one since. */
+            UUID latestSubmittedAttemptId,
+            /** The student has an attempt to go on with, or may still begin one. */
+            boolean attemptAvailable
     ) {}
 }
 

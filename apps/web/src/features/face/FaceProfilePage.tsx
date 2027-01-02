@@ -14,6 +14,7 @@ import {
   useToast,
 } from '@/components/ui';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDate, formatDateTime } from '@/lib/format';
 import { faceApi, type FaceProfileStatus } from './face.api';
 import { useWebcam } from './useWebcam';
 
@@ -83,6 +84,15 @@ export function FaceProfilePage() {
 
   const profile = profileQuery.data;
 
+  const captureHint =
+    cameraState !== 'ready'
+      ? consentChecked
+        ? 'Cần bật camera trước khi chụp.'
+        : 'Cần bật camera và đánh dấu đồng ý trước khi chụp.'
+      : consentChecked
+        ? null
+        : 'Cần đánh dấu đồng ý trước khi chụp.';
+
   return (
     <RoleShell
       pageTitle="Khuôn mặt mẫu"
@@ -106,8 +116,8 @@ export function FaceProfilePage() {
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Block 1: Camera Capture */}
           <section className="lg:col-span-7 border border-line bg-page p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-line pb-3">
-              <h2 className="text-[15px] font-semibold text-ink">Chụp ảnh khuôn mặt chính diện</h2>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line pb-3">
+              <h2 className="text-[13px] leading-5 font-semibold text-ink">Chụp ảnh khuôn mặt chính diện</h2>
               <span className="text-[12px] text-muted">1 người, đủ sáng, nhìn thẳng</span>
             </div>
 
@@ -129,7 +139,16 @@ export function FaceProfilePage() {
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Checkbox
+              checked={consentChecked}
+              onChange={(e) => {
+                setConsentChecked(e.target.checked);
+                if (feedbackError) setFeedbackError(null);
+              }}
+              label="Tôi đồng ý cho phép hệ thống trích xuất và mã hóa đặc trưng khuôn mặt phục vụ xác thực thi cử."
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
               {cameraState !== 'ready' ? (
                 <Button variant="secondary" onClick={() => void startCamera()} loading={cameraState === 'starting'}>
                   <Camera className="h-4 w-4" aria-hidden="true" />
@@ -165,6 +184,10 @@ export function FaceProfilePage() {
                   Tiếp tục check-in
                 </Button>
               ) : null}
+
+              {captureHint && !enrollMutation.isPending ? (
+                <span className="text-[12px] leading-4 text-muted">{captureHint}</span>
+              ) : null}
             </div>
           </section>
 
@@ -172,7 +195,7 @@ export function FaceProfilePage() {
           <section className="lg:col-span-5 border border-line bg-page p-5 flex flex-col justify-between gap-5">
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-line pb-3">
-                <h2 className="text-[15px] font-semibold text-ink">Trạng thái & Quyền riêng tư</h2>
+                <h2 className="text-[13px] leading-5 font-semibold text-ink">Trạng thái & Quyền riêng tư</h2>
                 {profile ? (
                   <StatusTag
                     tone={PROFILE_STATUS_META[profile.status].tone}
@@ -182,18 +205,10 @@ export function FaceProfilePage() {
               </div>
 
               <dl className="grid grid-cols-[140px_1fr] gap-y-2 text-[13px]">
-                <dt className="text-muted">Mô hình AI</dt>
-                <dd className="font-mono text-ink">{profile?.modelName ?? '—'}</dd>
-                <dt className="text-muted">Phiên bản mẫu</dt>
-                <dd className="tabular-nums text-ink">{profile?.versionCount ?? 0}</dd>
                 <dt className="text-muted">Hạn lưu trữ</dt>
-                <dd className="tabular-nums text-ink">
-                  {profile?.retentionExpiresAt ? new Date(profile.retentionExpiresAt).toLocaleDateString('vi-VN') : '—'}
-                </dd>
+                <dd className="tabular-nums text-ink">{formatDate(profile?.retentionExpiresAt)}</dd>
                 <dt className="text-muted">Cập nhật gần nhất</dt>
-                <dd className="tabular-nums text-ink">
-                  {profile?.updatedAt ? new Date(profile.updatedAt).toLocaleString('vi-VN') : '—'}
-                </dd>
+                <dd className="tabular-nums text-ink">{formatDateTime(profile?.updatedAt)}</dd>
               </dl>
 
               <div className="border-t border-line pt-4 space-y-2 text-[13px] text-ink">
@@ -203,26 +218,13 @@ export function FaceProfilePage() {
                   <li>Không lưu ảnh khuôn mặt thô dài hạn; chỉ lưu đặc trưng số hóa đã mã hóa AES-256-GCM.</li>
                   <li>Dữ liệu tự động xóa khi hết hạn lưu trữ hoặc ngay khi bạn yêu cầu thu hồi.</li>
                 </ul>
-
-                <label className="flex items-start gap-2.5 pt-2 cursor-pointer">
-                  <Checkbox
-                    checked={consentChecked}
-                    onChange={(e) => {
-                      setConsentChecked(e.target.checked);
-                      if (feedbackError) setFeedbackError(null);
-                    }}
-                  />
-                  <span className="text-[13px] text-ink">
-                    Tôi đồng ý cho phép hệ thống trích xuất và mã hóa đặc trưng khuôn mặt phục vụ xác thực thi cử.
-                  </span>
-                </label>
               </div>
             </div>
 
             {profile && profile.status === 'ACTIVE' ? (
               <div className="border-t border-line pt-4">
                 <Button variant="ghost" size="sm" onClick={() => setPurgeOpen(true)}>
-                  <Trash2 className="h-3.5 w-3.5 text-status-danger" aria-hidden="true" />
+                  <Trash2 className="h-4 w-4 text-status-danger" aria-hidden="true" />
                   <span className="text-status-danger">Thu hồi & Xóa dữ liệu sinh trắc</span>
                 </Button>
               </div>

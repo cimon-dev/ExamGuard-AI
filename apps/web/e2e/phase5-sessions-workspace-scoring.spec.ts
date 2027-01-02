@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ISSUED_PASSWORD, setOwnPassword } from './accounts';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost';
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR;
@@ -53,10 +54,11 @@ test.describe('Phase 5 E2E — Exam Sessions, ExamShell Offline Autosave, Reload
         email: `${studentUsername}@examguard.local`,
         fullName: `Thí sinh E2E ${suffix}`,
         studentOrStaffCode: `SV5${suffix}`,
-        password: studentPassword,
+        password: ISSUED_PASSWORD,
         roleCodes: ['STUDENT'],
       },
     })).json()) as { id: string }).id;
+    await setOwnPassword(request, BASE_URL, studentUsername, studentPassword);
 
     const policyId = ((await (await request.post(`${BASE_URL}/api/v1/exam-policies`, {
       headers: auth,

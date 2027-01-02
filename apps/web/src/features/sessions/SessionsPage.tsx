@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { BarChart3, Eye, Plus, SlidersHorizontal, Users } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
@@ -9,9 +9,11 @@ import {
   ConfirmActionDialog,
   DataTable,
   Drawer,
+  ErrorState,
   FormField,
   InlineAlert,
   Input,
+  LoadingState,
   Select,
   StatusTag,
   useToast,
@@ -21,6 +23,7 @@ import { faceApi } from '@/features/face/face.api';
 import { orgApi } from '@/features/organization/org.api';
 import { usersApi } from '@/features/users/users.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatRange } from '@/lib/format';
 import { sessionsApi, type SessionStatus, type SessionSummaryItem } from './sessions.api';
 
 const SESSION_STATUS_META: Record<SessionStatus, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
@@ -68,16 +71,6 @@ export function SessionsPage() {
   const [addStudentId, setAddStudentId] = useState('');
   const [approveTarget, setApproveTarget] = useState<{ attemptId: string; fullName: string } | null>(null);
 
-  // Confirm status transition
-  const [transitionTarget, setTransitionTarget] = useState<{
-    session: SessionSummaryItem;
-    targetStatus: SessionStatus;
-    title: string;
-    consequence: string;
-    requireReason: boolean;
-    tone: 'warning' | 'danger';
-  } | null>(null);
-
   const sessionsQuery = useQuery({
     queryKey: ['sessions', statusFilter, searchText, page],
     queryFn: () =>
@@ -87,6 +80,7 @@ export function SessionsPage() {
         page,
         size: pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const publishedExamsQuery = useQuery({
@@ -163,16 +157,18 @@ export function SessionsPage() {
   });
 
   const transitionMutation = useMutation({
-    mutationFn: ({ id, targetStatus, reason }: { id: string; targetStatus: SessionStatus; reason?: string }) =>
-      sessionsApi.transition(id, targetStatus, reason),
+    mutationFn: ({ id, targetStatus }: { id: string; targetStatus: SessionStatus }) =>
+      sessionsApi.transition(id, targetStatus),
     onSuccess: (updated) => {
       notify(`Đã chuyển ca thi sang trạng thái ${SESSION_STATUS_META[updated.status].label}.`, 'success');
-      setTransitionTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['sessions'] });
       void queryClient.invalidateQueries({ queryKey: ['session-detail', updated.id] });
     },
     onError: (err) => notify(extractUserError(err).message, 'danger'),
   });
+
+  // `mutate` giữ nguyên qua các lần vẽ; đưa cả transitionMutation vào deps thì bảng dựng lại mọi ô và mất tiêu điểm.
+  const { mutate: transition } = transitionMutation;
 
   const addStudentMutation = useMutation({
     mutationFn: () => sessionsApi.assignStudents(detailSessionId!, { studentIds: [addStudentId] }),
@@ -214,7 +210,7 @@ export function SessionsPage() {
         cell: ({ row }) => (
           <button
             type="button"
-            className="font-mono text-[13px] font-medium text-primary hover:underline"
+            className="whitespace-nowrap font-medium text-primary hover:underline"
             onClick={() => setDetailSessionId(row.original.id)}
           >
             {row.original.code}
@@ -226,8 +222,8 @@ export function SessionsPage() {
         header: 'Ca thi / Đề thi',
         cell: ({ row }) => (
           <div>
-            <div className="text-[13px] font-medium text-ink">{row.original.title}</div>
-            <div className="text-[11px] text-muted">
+            <div className="font-medium">{row.original.title}</div>
+            <div className="text-[12px] leading-4 text-muted">
               {row.original.examTitle} (v{row.original.examVersionNo}) · {row.original.durationMinutes} phút
             </div>
           </div>
@@ -236,17 +232,32 @@ export function SessionsPage() {
       {
         id: 'schedule',
         header: 'Khung giờ',
-        cell: ({ row }) => (
-          <div className="text-[12px] text-muted tabular-nums">
-            <div>Bắt đầu: {new Date(row.original.startsAt).toLocaleString('vi-VN')}</div>
-            <div>Kết thúc: {new Date(row.original.endsAt).toLocaleString('vi-VN')}</div>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const range = formatRange(row.original.startsAt, row.original.endsAt);
+          return (
+            <div className="whitespace-nowrap">
+              <div>{range.primary}</div>
+              <div className="text-[12px] leading-4 text-muted">{range.secondary}</div>
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'studentCount',
         header: 'Thí sinh',
-        cell: ({ row }) => <span className="tabular-nums text-[13px]">{row.original.studentCount}</span>,
+        meta: { align: 'right' },
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="row"
+            className="-mr-2"
+            aria-label={`Danh sách thí sinh (${row.original.studentCount})`}
+            onClick={() => setDetailSessionId(row.original.id)}
+          >
+            <Users className="h-4 w-4 text-muted" aria-hidden="true" />
+            <span>{row.original.studentCount}</span>
+          </Button>
+        ),
       },
       {
         accessorKey: 'status',
@@ -262,85 +273,47 @@ export function SessionsPage() {
         cell: ({ row }) => {
           const s = row.original;
           return (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button variant="ghost" size="sm" onClick={() => setDetailSessionId(s.id)}>
-                <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Danh sách</span>
-              </Button>
+            <div className="flex items-center justify-end gap-1">
               {s.status === 'DRAFT' ? (
-                <Button variant="secondary" size="sm" onClick={() => transitionMutation.mutate({ id: s.id, targetStatus: 'SCHEDULED' })}>
+                <Button variant="secondary" size="row" onClick={() => transition({ id: s.id, targetStatus: 'SCHEDULED' })}>
                   Lên lịch
                 </Button>
               ) : null}
               {s.status === 'SCHEDULED' ? (
-                <Button variant="secondary" size="sm" onClick={() => transitionMutation.mutate({ id: s.id, targetStatus: 'READY' })}>
+                <Button variant="secondary" size="row" onClick={() => transition({ id: s.id, targetStatus: 'READY' })}>
                   Mở check-in
                 </Button>
               ) : null}
               {s.status === 'READY' ? (
-                <Button variant="primary" size="sm" onClick={() => transitionMutation.mutate({ id: s.id, targetStatus: 'LIVE' })}>
+                <Button variant="secondary" size="row" onClick={() => transition({ id: s.id, targetStatus: 'LIVE' })}>
                   Mở ca thi
                 </Button>
               ) : null}
-              {s.status === 'LIVE' ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      setTransitionTarget({
-                        session: s,
-                        targetStatus: 'PAUSED',
-                        title: `Tạm dừng ca thi ${s.code}`,
-                        consequence: 'Đồng hồ làm bài của toàn bộ thí sinh đang thi sẽ tạm dừng cho đến khi bạn mở lại.',
-                        requireReason: true,
-                        tone: 'warning',
-                      })
-                    }
-                  >
-                    Tạm dừng
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setTransitionTarget({
-                        session: s,
-                        targetStatus: 'CLOSED',
-                        title: `Đóng ca thi ${s.code}`,
-                        consequence: 'Hệ thống sẽ tự động thu bài các lượt đang làm và chấm điểm. Thao tác này không thể đảo ngược.',
-                        requireReason: false,
-                        tone: 'danger',
-                      })
-                    }
-                  >
-                    Đóng ca
-                  </Button>
-                </>
-              ) : null}
               {s.status === 'PAUSED' ? (
-                <Button variant="primary" size="sm" onClick={() => transitionMutation.mutate({ id: s.id, targetStatus: 'LIVE' })}>
+                <Button variant="secondary" size="row" onClick={() => transition({ id: s.id, targetStatus: 'LIVE' })}>
                   Tiếp tục ca
                 </Button>
               ) : null}
-              <Button variant="secondary" size="sm" onClick={() => navigate(`/teacher/sessions/${s.id}/control`)}>
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Điều hành</span>
+              {/* Tạm dừng và đóng ca nằm trong Điều hành, nơi bắt buộc nhập lý do. */}
+              <Button
+                variant={s.status === 'LIVE' ? 'secondary' : 'ghost'}
+                size="row"
+                onClick={() => navigate(`/teacher/sessions/${s.id}/control`)}
+              >
+                Điều hành
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => navigate(`/proctor/sessions/${s.id}`)}>
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Giám sát</span>
+              <Button variant="ghost" size="row" onClick={() => navigate(`/proctor/sessions/${s.id}`)}>
+                Giám sát
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => navigate(`/teacher/results/${s.id}`)}>
-                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Kết quả</span>
+              <Button variant="ghost" size="row" onClick={() => navigate(`/teacher/results/${s.id}`)}>
+                Kết quả
               </Button>
             </div>
           );
         },
       },
     ],
-    [navigate, transitionMutation],
+    [navigate, transition],
   );
 
   return (
@@ -353,43 +326,41 @@ export function SessionsPage() {
         </Button>
       }
     >
-      {/* Flat Filter Bar */}
-      <div className="mb-4 grid grid-cols-1 gap-2 border border-line bg-page p-3 md:grid-cols-3">
-        <Input
-          value={searchText}
-          onChange={(e) => {
-            setSearchText(e.target.value);
-            setPage(0);
-          }}
-          placeholder="Tìm theo mã hoặc tên ca thi..."
-          aria-label="Tìm ca thi"
-        />
-        <Select
-          value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Lọc theo trạng thái ca thi"
-        >
-          <option value="">Mọi trạng thái</option>
-          <option value="DRAFT">Nháp</option>
-          <option value="SCHEDULED">Đã lên lịch</option>
-          <option value="READY">Mở check-in</option>
-          <option value="LIVE">Đang diễn ra</option>
-          <option value="PAUSED">Tạm dừng</option>
-          <option value="CLOSED">Đã đóng</option>
-        </Select>
-      </div>
-
-      {/* Main DataTable */}
       <DataTable
         columns={columns}
         data={sessionsQuery.data?.items ?? []}
         loading={sessionsQuery.isLoading}
+        fetching={sessionsQuery.isPlaceholderData}
+        refreshing={sessionsQuery.isFetching}
         errorMessage={sessionsQuery.error ? extractUserError(sessionsQuery.error).message : null}
         onRetry={() => void sessionsQuery.refetch()}
         emptyMessage="Chưa có ca thi nào. Bấm Tạo ca thi để tổ chức ca thi từ đề đã phát hành."
+        searchValue={searchText}
+        onSearchChange={(value) => {
+          setSearchText(value);
+          setPage(0);
+        }}
+        searchLabel="Tìm ca thi"
+        searchPlaceholder="Tìm theo mã hoặc tên ca thi..."
+        filterSlot={
+          <Select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(0);
+            }}
+            aria-label="Lọc theo trạng thái ca thi"
+            className="w-full sm:w-[144px] text-[13px]"
+          >
+            <option value="">Mọi trạng thái</option>
+            <option value="DRAFT">Nháp</option>
+            <option value="SCHEDULED">Đã lên lịch</option>
+            <option value="READY">Mở check-in</option>
+            <option value="LIVE">Đang diễn ra</option>
+            <option value="PAUSED">Tạm dừng</option>
+            <option value="CLOSED">Đã đóng</option>
+          </Select>
+        }
         pagination={{
           page,
           size: pageSize,
@@ -485,9 +456,7 @@ export function SessionsPage() {
         title={detailQuery.data ? `Ca thi ${detailQuery.data.summary.code}` : 'Chi tiết ca thi'}
         widthClass="max-w-2xl"
       >
-        {detailQuery.isLoading ? (
-          <div className="py-8 text-center text-[13px] text-muted">Đang tải thông tin ca thi...</div>
-        ) : detailQuery.data ? (
+        {detailQuery.data ? (
           <div className="space-y-5">
             <div className="flex items-center justify-between border border-line bg-subtle px-3 py-2 text-[13px]">
               <span className="font-medium text-ink">{detailQuery.data.summary.title}</span>
@@ -511,7 +480,6 @@ export function SessionsPage() {
                 </Select>
                 <Button
                   variant="primary"
-                  size="sm"
                   disabled={!addStudentId}
                   loading={addStudentMutation.isPending}
                   onClick={() => addStudentMutation.mutate()}
@@ -539,14 +507,15 @@ export function SessionsPage() {
                           (st.latestAttemptStatus === 'REQUIRES_REVIEW' || st.latestAttemptStatus === 'AUTHENTICATING') ? (
                             <Button
                               variant="secondary"
-                              size="sm"
+                              size="row"
                               onClick={() => setApproveTarget({ attemptId: st.latestAttemptId!, fullName: st.fullName })}
                             >
                               Duyệt check-in
                             </Button>
                           ) : null}
-                          <span className="font-mono text-[12px] text-muted">Mã {st.assignedVariantCode}</span>
-                          <Button variant="ghost" size="sm" onClick={() => removeStudentMutation.mutate(st.studentId)}>
+                          {st.accessStatus === 'LOCKED' ? <StatusTag tone="danger" label="Đã khóa" /> : null}
+                          <span className="text-[12px] text-muted tabular-nums">Mã {st.assignedVariantCode}</span>
+                          <Button variant="ghost" size="row" onClick={() => removeStudentMutation.mutate(st.studentId)}>
                             Gỡ
                           </Button>
                         </div>
@@ -556,7 +525,15 @@ export function SessionsPage() {
               </div>
             </div>
           </div>
-        ) : null}
+        ) : detailQuery.isError ? (
+          <ErrorState
+            bare
+            message={extractUserError(detailQuery.error).message}
+            onRetry={() => void detailQuery.refetch()}
+          />
+        ) : (
+          <LoadingState bare message="Đang tải thông tin ca thi..." />
+        )}
       </Drawer>
 
       {/* Manual Check-In Approval Confirm Dialog */}
@@ -571,27 +548,6 @@ export function SessionsPage() {
         onConfirm={(reason) => {
           if (approveTarget) {
             approveCheckInMutation.mutate({ attemptId: approveTarget.attemptId, reason });
-          }
-        }}
-      />
-
-      {/* Transition Confirm Dialog */}
-      <ConfirmActionDialog
-        open={Boolean(transitionTarget)}
-        onClose={() => setTransitionTarget(null)}
-        title={transitionTarget?.title ?? ''}
-        consequence={transitionTarget?.consequence ?? ''}
-        confirmLabel="Xác nhận"
-        tone={transitionTarget?.tone ?? 'warning'}
-        requireReason={transitionTarget?.requireReason ?? false}
-        loading={transitionMutation.isPending}
-        onConfirm={(reason) => {
-          if (transitionTarget) {
-            transitionMutation.mutate({
-              id: transitionTarget.session.id,
-              targetStatus: transitionTarget.targetStatus,
-              reason,
-            });
           }
         }}
       />

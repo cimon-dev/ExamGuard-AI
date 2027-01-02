@@ -1,32 +1,226 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, RefreshCw } from 'lucide-react';
+import type { ColumnDef } from '@tanstack/react-table';
+import { Check, Download, RefreshCw } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { RoleShell } from '@/app/layouts/RoleShell';
 import {
   Button,
+  DataTable,
   EmptyState,
   ErrorState,
   LoadingState,
   Select,
   StatusTag,
+  SummaryStrip,
   Tabs,
   useToast,
 } from '@/components/ui';
 import { useAuthStore } from '@/features/auth/auth.store';
 import { sessionsApi } from '@/features/sessions/sessions.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime } from '@/lib/format';
+import {
+  EXPORT_STATUS_LABELS,
+  INCIDENT_STATUS_LABELS,
+  INTERVENTION_LABELS,
+  PROCTORING_ALERT_LABELS,
+  PROCTORING_EVENT_LABELS,
+  REPORT_TYPE_LABELS,
+  incidentTypeLabel,
+  labelOf,
+} from '@/lib/labels';
 import {
   reportsApi,
+  type QuestionAnalyticsItem,
   type ReportExportFormat,
   type ReportExportType,
+  type ReportExportView,
+  type ScoreBucket,
 } from './reports.api';
+
+const EXPORT_FORMATS: readonly ReportExportFormat[] = ['CSV', 'XLSX', 'PDF'];
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m} phút ${s} giây`;
 }
+
+function withDetail(value: string | number, detail: string): ReactNode {
+  return (
+    <>
+      <span className={value === 0 ? 'font-normal text-muted' : undefined}>{value}</span>{' '}
+      <span className="font-normal text-muted">({detail})</span>
+    </>
+  );
+}
+
+/** Nhiều mã có thể chung một nhãn ("Camera bị ngắt", "Khác") nên cộng dồn để không lặp dòng. */
+function countByLabel(counts: Record<string, number>, labelFor: (code: string) => string): [string, number][] {
+  const totals = new Map<string, number>();
+  for (const [code, count] of Object.entries(counts)) {
+    const label = labelFor(code);
+    totals.set(label, (totals.get(label) ?? 0) + count);
+  }
+  return [...totals];
+}
+
+interface CountListProps {
+  title: string;
+  counts: Record<string, number>;
+  labelFor: (code: string) => string;
+  emptyMessage: string;
+}
+
+function CountList({ title, counts, labelFor, emptyMessage }: CountListProps) {
+  const rows = countByLabel(counts, labelFor);
+  return (
+    <div className="border border-line text-[13px]">
+      <div className="border-b border-line bg-subtle px-3 py-2 font-semibold text-ink">{title}</div>
+      {rows.length === 0 ? (
+        <p className="px-3 py-2 text-muted">{emptyMessage}</p>
+      ) : (
+        <dl className="divide-y divide-line">
+          {rows.map(([label, count]) => (
+            <div key={label} className="flex items-baseline justify-between gap-3 px-3 py-2">
+              <dt className="text-ink">{label}</dt>
+              <dd className="font-semibold text-ink tabular-nums">{count}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+function ScoreDistribution({ buckets }: { buckets: ScoreBucket[] }) {
+  const maxCount = Math.max(1, ...buckets.map((bucket) => bucket.count));
+  return (
+    <div className="max-w-[720px] text-[13px] text-ink tabular-nums">
+      {buckets.map((bucket) => (
+        <div key={bucket.label} className="grid grid-cols-[88px_minmax(0,1fr)_56px] items-center gap-3 h-7">
+          <span>{bucket.label}</span>
+          <div className="h-2 bg-hover">
+            <div className="h-2 bg-primary" style={{ width: `${Math.round((bucket.count / maxCount) * 100)}%` }} />
+          </div>
+          <span className="text-right whitespace-nowrap">{bucket.count} bài</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DownloadExportButton({ item }: { item: ReportExportView }) {
+  const { notify } = useToast();
+  return (
+    <Button
+      variant="ghost"
+      size="row"
+      onClick={() =>
+        void reportsApi.downloadExport(item).catch((err) => notify(extractUserError(err).message, 'danger'))
+      }
+    >
+      <Download className="h-4 w-4" aria-hidden="true" />
+      <span>Tải xuống</span>
+    </Button>
+  );
+}
+
+const questionColumns: ColumnDef<QuestionAnalyticsItem, unknown>[] = [
+  {
+    id: 'order',
+    header: 'Câu',
+    meta: { className: 'w-16' },
+    cell: ({ row }) => <span className="font-medium">#{row.original.displayOrder}</span>,
+  },
+  {
+    id: 'content',
+    header: 'Nội dung',
+    meta: { className: 'min-w-[240px]' },
+    cell: ({ row }) => <div className="max-w-[560px] py-2">{row.original.content}</div>,
+  },
+  {
+    id: 'answered',
+    header: 'Trả lời / Đúng',
+    meta: { align: 'right', className: 'w-28 whitespace-nowrap' },
+    cell: ({ row }) => (
+      <>
+        {row.original.answeredCount} / <span className="font-semibold">{row.original.correctCount}</span>
+      </>
+    ),
+  },
+  {
+    id: 'difficulty',
+    header: 'Chỉ số độ khó',
+    meta: { align: 'right', className: 'w-28' },
+    cell: ({ row }) => row.original.difficultyIndex,
+  },
+  {
+    id: 'options',
+    header: 'Phân bổ đáp án',
+    cell: ({ row }) => (
+      <div className="flex flex-wrap gap-x-4 gap-y-1 py-2">
+        {row.original.optionStats.map((opt, idx) => (
+          <span
+            key={opt.optionId}
+            className={
+              opt.correct
+                ? 'inline-flex items-center gap-1 whitespace-nowrap font-medium text-ink'
+                : 'whitespace-nowrap text-muted'
+            }
+          >
+            {String.fromCharCode(65 + idx)}: {opt.selectedCount} ({opt.selectionRate}%)
+            {opt.correct ? (
+              <>
+                <Check className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" />
+                <span className="sr-only">Đáp án đúng</span>
+              </>
+            ) : null}
+          </span>
+        ))}
+      </div>
+    ),
+  },
+];
+
+const exportColumns: ColumnDef<ReportExportView, unknown>[] = [
+  {
+    id: 'reportType',
+    header: 'Loại báo cáo',
+    cell: ({ row }) => labelOf(REPORT_TYPE_LABELS, row.original.reportType),
+  },
+  {
+    id: 'format',
+    header: 'Định dạng',
+    cell: ({ row }) => row.original.format,
+  },
+  {
+    id: 'status',
+    header: 'Trạng thái',
+    cell: ({ row }) => (
+      <StatusTag
+        tone={row.original.status === 'READY' ? 'success' : row.original.status === 'FAILED' ? 'danger' : 'warning'}
+        label={labelOf(EXPORT_STATUS_LABELS, row.original.status)}
+      />
+    ),
+  },
+  {
+    id: 'createdAt',
+    header: 'Thời điểm tạo',
+    cell: ({ row }) => <span className="text-muted">{formatDateTime(row.original.createdAt)}</span>,
+  },
+  {
+    id: 'actions',
+    header: 'Tải về',
+    cell: ({ row }) =>
+      row.original.status === 'READY' ? (
+        <div className="flex items-center justify-end gap-1">
+          <DownloadExportButton item={row.original} />
+        </div>
+      ) : null,
+  },
+];
 
 export function ReportsPage() {
   const { sessionId: routeSessionId } = useParams<{ sessionId?: string }>();
@@ -99,7 +293,10 @@ export function ReportsPage() {
         ? 'RECOVERY_REPORT'
         : 'EXAM_RESULTS';
 
+  const exportingFormat = exportMutation.isPending ? exportMutation.variables.format : null;
+
   const handleRefresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['report-sessions-list'] });
     void queryClient.invalidateQueries({ queryKey: ['report-exam', selectedSessionId] });
     void queryClient.invalidateQueries({ queryKey: ['report-proctoring', selectedSessionId] });
     void queryClient.invalidateQueries({ queryKey: ['report-recovery', selectedSessionId] });
@@ -110,77 +307,67 @@ export function ReportsPage() {
     <RoleShell
       pageTitle="Báo cáo & Thống kê"
       pageActions={
-        <div className="flex flex-wrap items-center gap-2">
+        <>
           <Button variant="secondary" size="sm" onClick={handleRefresh}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Làm mới</span>
           </Button>
-          {canExport && selectedSessionId ? (
-            <>
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={exportMutation.isPending}
-                onClick={() => exportMutation.mutate({ reportType: currentExportType, format: 'CSV' })}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>CSV</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={exportMutation.isPending}
-                onClick={() => exportMutation.mutate({ reportType: currentExportType, format: 'XLSX' })}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>XLSX</span>
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                loading={exportMutation.isPending}
-                onClick={() => exportMutation.mutate({ reportType: currentExportType, format: 'PDF' })}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>PDF</span>
-              </Button>
-            </>
-          ) : null}
-        </div>
+          {canExport && selectedSessionId
+            ? EXPORT_FORMATS.map((format) => (
+                <Button
+                  key={format}
+                  variant="secondary"
+                  size="sm"
+                  loading={exportingFormat === format}
+                  disabled={exportMutation.isPending}
+                  onClick={() => exportMutation.mutate({ reportType: currentExportType, format })}
+                >
+                  {exportingFormat === format ? null : <Download className="h-4 w-4" aria-hidden="true" />}
+                  <span>{format}</span>
+                </Button>
+              ))
+            : null}
+        </>
       }
     >
       <div className="space-y-4">
-        {/* Block 1: Session Selector & Flat Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-          <div className="w-80">
-            <Select
-              aria-label="Chọn ca thi cần xem báo cáo"
-              value={selectedSessionId}
-              onChange={(e) => setSelectedSessionId(e.target.value)}
-            >
-              <option value="">Chọn ca thi...</option>
-              {(sessionsQuery.data?.items ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} — {s.title}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <Tabs
-            activeId={activeTab}
-            onChange={setActiveTab}
-            items={[
-              { id: 'exam', label: 'Kết quả kỳ thi' },
-              { id: 'proctoring', label: 'Giám sát (3 lớp)' },
-              { id: 'recovery', label: 'Sự cố & Khôi phục' },
-              ...(canExport ? [{ id: 'exports', label: 'Lịch sử xuất tệp' }] : []),
-            ]}
-          />
+        <div className="w-full sm:w-[360px]">
+          <Select
+            aria-label="Chọn ca thi cần xem báo cáo"
+            value={selectedSessionId}
+            onChange={(e) => setSelectedSessionId(e.target.value)}
+          >
+            <option value="">Chọn ca thi...</option>
+            {(sessionsQuery.data?.items ?? []).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code} — {s.title}
+              </option>
+            ))}
+          </Select>
         </div>
 
-        {/* Block 2: Tab Content */}
+        <Tabs
+          activeId={activeTab}
+          onChange={setActiveTab}
+          items={[
+            { id: 'exam', label: 'Kết quả kỳ thi' },
+            { id: 'proctoring', label: 'Giám sát (3 lớp)' },
+            { id: 'recovery', label: 'Sự cố & Khôi phục' },
+            ...(canExport ? [{ id: 'exports', label: 'Lịch sử xuất tệp' }] : []),
+          ]}
+        />
+
         {!selectedSessionId && activeTab !== 'exports' ? (
-          <EmptyState message="Chọn một ca thi để xem báo cáo thống kê chi tiết." />
+          sessionsQuery.isError ? (
+            <ErrorState
+              message={extractUserError(sessionsQuery.error).message}
+              onRetry={() => void sessionsQuery.refetch()}
+            />
+          ) : sessionsQuery.data?.items.length === 0 ? (
+            <EmptyState message="Chưa có ca thi nào." />
+          ) : (
+            <LoadingState />
+          )
         ) : null}
 
         {/* Tab 1: Exam Analytics */}
@@ -191,109 +378,48 @@ export function ReportsPage() {
             <ErrorState message={extractUserError(examReportQuery.error).message} onRetry={handleRefresh} />
           ) : (
             <div className="space-y-5">
-              {/* Single-line text summary strip (NR-03: no decorative KPI grid) */}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line pb-3 text-[13px] tabular-nums">
-                <span>
-                  Đăng ký: <strong>{examReportQuery.data.registeredCount}</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Dự thi: <strong>{examReportQuery.data.attendedCount}</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Đã nộp: <strong>{examReportQuery.data.submittedCount}</strong> (Tự nộp:{' '}
-                  <strong>{examReportQuery.data.autoSubmittedCount}</strong>)
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Hoàn thành: <strong>{examReportQuery.data.completionRate}%</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Điểm TB / Trung vị:{' '}
-                  <strong>
-                    {examReportQuery.data.meanScore} / {examReportQuery.data.medianScore}
-                  </strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Đạt / Không đạt:{' '}
-                  <strong className="text-status-success">{examReportQuery.data.passCount}</strong> /{' '}
-                  <strong className="text-status-danger">{examReportQuery.data.failCount}</strong> (
-                  {examReportQuery.data.passRate}%)
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Thời gian TB: <strong>{formatDuration(examReportQuery.data.avgDurationSeconds)}</strong>
-                </span>
-              </div>
+              <SummaryStrip
+                items={[
+                  { label: 'Đăng ký', value: examReportQuery.data.registeredCount },
+                  { label: 'Dự thi', value: examReportQuery.data.attendedCount },
+                  {
+                    label: 'Đã nộp',
+                    value: withDetail(
+                      examReportQuery.data.submittedCount,
+                      `Tự động nộp: ${examReportQuery.data.autoSubmittedCount}`,
+                    ),
+                  },
+                  { label: 'Hoàn thành', value: `${examReportQuery.data.completionRate}%` },
+                  {
+                    label: 'Điểm TB / Trung vị',
+                    value: `${examReportQuery.data.meanScore} / ${examReportQuery.data.medianScore}`,
+                  },
+                  {
+                    label: 'Đạt / Không đạt',
+                    value: withDetail(
+                      `${examReportQuery.data.passCount} / ${examReportQuery.data.failCount}`,
+                      `${examReportQuery.data.passRate}%`,
+                    ),
+                  },
+                  { label: 'Thời gian TB', value: formatDuration(examReportQuery.data.avgDurationSeconds) },
+                ]}
+              />
 
-              {/* Score Distribution */}
               <div className="space-y-2">
                 <div className="text-[13px] font-semibold text-ink">Phổ điểm (quy đổi thang 10)</div>
-                <div className="border border-line divide-y divide-line">
-                  {examReportQuery.data.scoreDistribution.map((b) => {
-                    const maxBucket = Math.max(
-                      1,
-                      ...examReportQuery.data.scoreDistribution.map((item) => item.count),
-                    );
-                    const widthPct = Math.round((b.count / maxBucket) * 100);
-                    return (
-                      <div key={b.label} className="grid grid-cols-12 items-center px-3 py-2 text-[12px] gap-3">
-                        <span className="col-span-2 font-mono text-ink">{b.label}</span>
-                        <div className="col-span-8 bg-subtle h-4 border border-line">
-                          <div className="h-full bg-primary" style={{ width: `${widthPct}%` }} />
-                        </div>
-                        <span className="col-span-2 text-right font-mono tabular-nums text-ink">{b.count} bài</span>
-                      </div>
-                    );
-                  })}
-                </div>
+                <ScoreDistribution buckets={examReportQuery.data.scoreDistribution} />
               </div>
 
-              {/* Per-Question Difficulty & Option Selection */}
               <div className="space-y-2">
                 <div className="text-[13px] font-semibold text-ink">
                   Phân tích độ khó & tỷ lệ chọn đáp án theo từng câu hỏi
                 </div>
-                <div className="border border-line overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[12px]">
-                    <thead>
-                      <tr className="border-b border-line bg-subtle text-muted">
-                        <th className="px-3 py-2 font-medium w-16">Câu</th>
-                        <th className="px-3 py-2 font-medium">Nội dung</th>
-                        <th className="px-3 py-2 font-medium w-28 text-right">Trả lời / Đúng</th>
-                        <th className="px-3 py-2 font-medium w-24 text-right">Chỉ số độ khó</th>
-                        <th className="px-3 py-2 font-medium">Phân bổ đáp án</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {examReportQuery.data.questionStats.map((q) => (
-                        <tr key={q.examVersionQuestionId}>
-                          <td className="px-3 py-2.5 font-medium tabular-nums">#{q.displayOrder}</td>
-                          <td className="px-3 py-2.5 text-ink max-w-md">{q.content}</td>
-                          <td className="px-3 py-2.5 text-right tabular-nums">
-                            {q.answeredCount} / <strong>{q.correctCount}</strong>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">{q.difficultyIndex}</td>
-                          <td className="px-3 py-2.5">
-                            <div className="flex flex-wrap gap-x-3 gap-y-1">
-                              {q.optionStats.map((opt, idx) => (
-                                <span
-                                  key={opt.optionId}
-                                  className={opt.correct ? 'font-semibold text-status-success' : 'text-muted'}
-                                >
-                                  {String.fromCharCode(65 + idx)}: {opt.selectedCount} ({opt.selectionRate}%)
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={questionColumns}
+                  data={examReportQuery.data.questionStats}
+                  getRowId={(q) => q.examVersionQuestionId}
+                  emptyMessage="Chưa có dữ liệu."
+                />
               </div>
             </div>
           )
@@ -307,82 +433,40 @@ export function ReportsPage() {
             <ErrorState message={extractUserError(proctoringReportQuery.error).message} onRetry={handleRefresh} />
           ) : (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line pb-3 text-[13px] tabular-nums">
-                <span>
-                  Lớp 1 — Sự kiện thô (Raw Events): <strong>{proctoringReportQuery.data.rawEventsTotal}</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Lớp 2 — Cảnh báo tổng hợp (Alerts):{' '}
-                  <strong className="text-status-warning">{proctoringReportQuery.data.alertsTotal}</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Lớp 3 — Sự cố xác minh (Incidents):{' '}
-                  <strong className="text-status-danger">{proctoringReportQuery.data.reviewedIncidentsTotal}</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Xác thực khuôn mặt/Liveness: <strong>{proctoringReportQuery.data.livenessSummary.totalChecks}</strong>{' '}
-                  (Đạt: {proctoringReportQuery.data.livenessSummary.verifiedCount}, Duyệt tay:{' '}
-                  {proctoringReportQuery.data.livenessSummary.manualReviewCount})
-                </span>
-              </div>
+              <SummaryStrip
+                items={[
+                  { label: 'Sự kiện ghi nhận', value: proctoringReportQuery.data.rawEventsTotal },
+                  { label: 'Cảnh báo', value: proctoringReportQuery.data.alertsTotal },
+                  { label: 'Sự cố đã xác minh', value: proctoringReportQuery.data.reviewedIncidentsTotal },
+                  {
+                    label: 'Xác thực khuôn mặt',
+                    value: withDetail(
+                      proctoringReportQuery.data.livenessSummary.totalChecks,
+                      `Đạt: ${proctoringReportQuery.data.livenessSummary.verifiedCount}, Duyệt tay: ${proctoringReportQuery.data.livenessSummary.manualReviewCount}`,
+                    ),
+                  },
+                ]}
+              />
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                <div className="border border-line">
-                  <div className="border-b border-line bg-subtle px-3 py-2 text-[12px] font-semibold text-ink">
-                    Lớp 1: Raw Events theo loại
-                  </div>
-                  <div className="divide-y divide-line text-[12px]">
-                    {Object.entries(proctoringReportQuery.data.rawEventsByType).length === 0 ? (
-                      <div className="px-3 py-3 text-muted">Không có sự kiện thô.</div>
-                    ) : (
-                      Object.entries(proctoringReportQuery.data.rawEventsByType).map(([k, v]) => (
-                        <div key={k} className="flex justify-between px-3 py-2">
-                          <span className="font-mono text-ink">{k}</span>
-                          <strong className="tabular-nums">{v}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="border border-line">
-                  <div className="border-b border-line bg-subtle px-3 py-2 text-[12px] font-semibold text-ink">
-                    Lớp 2: Proctoring Alerts theo loại
-                  </div>
-                  <div className="divide-y divide-line text-[12px]">
-                    {Object.entries(proctoringReportQuery.data.alertsByType).length === 0 ? (
-                      <div className="px-3 py-3 text-muted">Không có cảnh báo.</div>
-                    ) : (
-                      Object.entries(proctoringReportQuery.data.alertsByType).map(([k, v]) => (
-                        <div key={k} className="flex justify-between px-3 py-2">
-                          <span className="font-mono text-ink">{k}</span>
-                          <strong className="tabular-nums">{v}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="border border-line">
-                  <div className="border-b border-line bg-subtle px-3 py-2 text-[12px] font-semibold text-ink">
-                    Lớp 3: Reviewed Incidents theo trạng thái
-                  </div>
-                  <div className="divide-y divide-line text-[12px]">
-                    {Object.entries(proctoringReportQuery.data.incidentsByStatus).length === 0 ? (
-                      <div className="px-3 py-3 text-muted">Không có sự cố.</div>
-                    ) : (
-                      Object.entries(proctoringReportQuery.data.incidentsByStatus).map(([k, v]) => (
-                        <div key={k} className="flex justify-between px-3 py-2">
-                          <span className="font-mono text-ink">{k}</span>
-                          <strong className="tabular-nums">{v}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
+                <CountList
+                  title="Lớp 1: Sự kiện ghi nhận"
+                  counts={proctoringReportQuery.data.rawEventsByType}
+                  labelFor={(code) => labelOf(PROCTORING_EVENT_LABELS, code)}
+                  emptyMessage="Không có sự kiện thô."
+                />
+                <CountList
+                  title="Lớp 2: Cảnh báo"
+                  counts={proctoringReportQuery.data.alertsByType}
+                  labelFor={(code) => labelOf(PROCTORING_ALERT_LABELS, code)}
+                  emptyMessage="Không có cảnh báo."
+                />
+                <CountList
+                  title="Lớp 3: Sự cố đã xác minh"
+                  counts={proctoringReportQuery.data.incidentsByStatus}
+                  labelFor={(code) => labelOf(INCIDENT_STATUS_LABELS, code)}
+                  emptyMessage="Không có sự cố."
+                />
               </div>
             </div>
           )
@@ -396,67 +480,43 @@ export function ReportsPage() {
             <ErrorState message={extractUserError(recoveryReportQuery.error).message} onRetry={handleRefresh} />
           ) : (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line pb-3 text-[13px] tabular-nums">
-                <span>
-                  Tổng sự cố: <strong>{recoveryReportQuery.data.totalIncidents}</strong> (Mở:{' '}
-                  {recoveryReportQuery.data.openIncidents}, Đã xử lý:{' '}
-                  {recoveryReportQuery.data.resolvedOrClosedIncidents})
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  MTTR trung bình: <strong>{recoveryReportQuery.data.mttrMinutes} phút</strong>
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Khôi phục thành công:{' '}
-                  <strong className="text-status-success">{recoveryReportQuery.data.recoverySuccessRate}%</strong> (
-                  {recoveryReportQuery.data.successfulRecoveryActions}/{recoveryReportQuery.data.totalRecoveryActions})
-                </span>
-                <span className="text-line">|</span>
-                <span>
-                  Gia hạn: <strong>{recoveryReportQuery.data.extendCount}</strong> · Tiếp tục:{' '}
-                  <strong>{recoveryReportQuery.data.resumeCount}</strong> · Đặt lại:{' '}
-                  <strong>{recoveryReportQuery.data.resetCount}</strong> · Hủy lượt:{' '}
-                  <strong>{recoveryReportQuery.data.voidCount}</strong>
-                </span>
-              </div>
+              <SummaryStrip
+                items={[
+                  {
+                    label: 'Tổng sự cố',
+                    value: withDetail(
+                      recoveryReportQuery.data.totalIncidents,
+                      `Mở: ${recoveryReportQuery.data.openIncidents}, Đã xử lý: ${recoveryReportQuery.data.resolvedOrClosedIncidents}`,
+                    ),
+                  },
+                  { label: 'Thời gian xử lý trung bình', value: `${recoveryReportQuery.data.mttrMinutes} phút` },
+                  {
+                    label: 'Khôi phục thành công',
+                    value: withDetail(
+                      `${recoveryReportQuery.data.recoverySuccessRate}%`,
+                      `${recoveryReportQuery.data.successfulRecoveryActions}/${recoveryReportQuery.data.totalRecoveryActions}`,
+                    ),
+                  },
+                  { label: 'Gia hạn', value: recoveryReportQuery.data.extendCount },
+                  { label: 'Tiếp tục', value: recoveryReportQuery.data.resumeCount },
+                  { label: 'Đặt lại', value: recoveryReportQuery.data.resetCount },
+                  { label: 'Hủy lượt', value: recoveryReportQuery.data.voidCount },
+                ]}
+              />
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="border border-line">
-                  <div className="border-b border-line bg-subtle px-3 py-2 text-[12px] font-semibold text-ink">
-                    Sự cố theo phân loại
-                  </div>
-                  <div className="divide-y divide-line text-[12px]">
-                    {Object.entries(recoveryReportQuery.data.incidentsByType).length === 0 ? (
-                      <div className="px-3 py-3 text-muted">Chưa có dữ liệu.</div>
-                    ) : (
-                      Object.entries(recoveryReportQuery.data.incidentsByType).map(([k, v]) => (
-                        <div key={k} className="flex justify-between px-3 py-2">
-                          <span className="font-mono text-ink">{k}</span>
-                          <strong className="tabular-nums">{v}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="border border-line">
-                  <div className="border-b border-line bg-subtle px-3 py-2 text-[12px] font-semibold text-ink">
-                    Thao tác khôi phục theo loại
-                  </div>
-                  <div className="divide-y divide-line text-[12px]">
-                    {Object.entries(recoveryReportQuery.data.recoveryByType).length === 0 ? (
-                      <div className="px-3 py-3 text-muted">Chưa có thao tác khôi phục.</div>
-                    ) : (
-                      Object.entries(recoveryReportQuery.data.recoveryByType).map(([k, v]) => (
-                        <div key={k} className="flex justify-between px-3 py-2">
-                          <span className="font-mono text-ink">{k}</span>
-                          <strong className="tabular-nums">{v}</strong>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
+                <CountList
+                  title="Sự cố theo phân loại"
+                  counts={recoveryReportQuery.data.incidentsByType}
+                  labelFor={incidentTypeLabel}
+                  emptyMessage="Chưa có dữ liệu."
+                />
+                <CountList
+                  title="Thao tác khôi phục theo loại"
+                  counts={recoveryReportQuery.data.recoveryByType}
+                  labelFor={(code) => labelOf(INTERVENTION_LABELS, code)}
+                  emptyMessage="Chưa có thao tác khôi phục."
+                />
               </div>
             </div>
           )
@@ -464,60 +524,15 @@ export function ReportsPage() {
 
         {/* Tab 4: Export History */}
         {activeTab === 'exports' && canExport ? (
-          exportsQuery.isLoading ? (
-            <LoadingState message="Đang tải lịch sử xuất báo cáo..." />
-          ) : (
-            <div className="border border-line overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[12px]">
-                <thead>
-                  <tr className="border-b border-line bg-subtle text-muted">
-                    <th className="px-3 py-2 font-medium">Loại báo cáo</th>
-                    <th className="px-3 py-2 font-medium">Định dạng</th>
-                    <th className="px-3 py-2 font-medium">Trạng thái</th>
-                    <th className="px-3 py-2 font-medium">Thời điểm tạo</th>
-                    <th className="px-3 py-2 font-medium text-right">Tải về</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {(exportsQuery.data ?? []).length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-muted">
-                        Chưa có tệp báo cáo nào được xuất.
-                      </td>
-                    </tr>
-                  ) : (
-                    (exportsQuery.data ?? []).map((item) => (
-                      <tr key={item.id}>
-                        <td className="px-3 py-2.5 font-mono text-ink">{item.reportType}</td>
-                        <td className="px-3 py-2.5 font-medium">{item.format}</td>
-                        <td className="px-3 py-2.5">
-                          <StatusTag
-                            tone={item.status === 'READY' ? 'success' : item.status === 'FAILED' ? 'danger' : 'warning'}
-                            label={item.status === 'READY' ? 'Sẵn sàng' : item.status === 'FAILED' ? 'Thất bại' : 'Đang tạo'}
-                          />
-                        </td>
-                        <td className="px-3 py-2.5 text-muted tabular-nums">
-                          {new Date(item.createdAt).toLocaleString('vi-VN')}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          {item.status === 'READY' ? (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => void reportsApi.downloadExport(item)}
-                            >
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Tải xuống</span>
-                            </Button>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )
+          <DataTable
+            columns={exportColumns}
+            data={exportsQuery.data ?? []}
+            getRowId={(item) => item.id}
+            loading={exportsQuery.isLoading}
+            errorMessage={exportsQuery.isError ? extractUserError(exportsQuery.error).message : null}
+            onRetry={() => void exportsQuery.refetch()}
+            emptyMessage="Chưa có tệp báo cáo nào được xuất."
+          />
         ) : null}
       </div>
     </RoleShell>

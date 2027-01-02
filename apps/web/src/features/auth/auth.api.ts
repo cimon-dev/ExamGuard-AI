@@ -51,6 +51,10 @@ export const authApi = {
     const res = await http.post<TokenResponse>('/auth/login', payload);
     return res.data;
   },
+  async refresh(refreshToken: string): Promise<TokenResponse> {
+    const res = await http.post<TokenResponse>('/auth/refresh', { refreshToken });
+    return res.data;
+  },
   async me(): Promise<AuthUser> {
     const res = await http.get<AuthUser>('/auth/me');
     return res.data;

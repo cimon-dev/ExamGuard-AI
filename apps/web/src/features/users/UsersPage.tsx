@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Plus, Upload } from 'lucide-react';
 import { useForm } from 'react-hook-form';
@@ -20,7 +20,9 @@ import {
   StatusTag,
   useToast,
 } from '@/components/ui';
+import { cn } from '@/lib/cn';
 import { extractUserError, getFieldErrorMessage } from '@/lib/error-messages';
+import { roleNames } from '@/lib/labels';
 import { usersApi, type UserImportResult, type UserItem } from './users.api';
 
 const ROLE_OPTIONS = [
@@ -76,6 +78,7 @@ export function UsersPage() {
         page,
         size: 15,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const {
@@ -172,7 +175,7 @@ export function UsersPage() {
       {
         accessorKey: 'roles',
         header: 'Vai trò',
-        cell: ({ row }) => row.original.roles.join(', '),
+        cell: ({ row }) => roleNames(row.original.roles),
       },
       {
         accessorKey: 'status',
@@ -188,10 +191,10 @@ export function UsersPage() {
         id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) => (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-end gap-1">
             <Button
               variant="ghost"
-              size="sm"
+              size="row"
               onClick={() => {
                 setEditTarget(row.original);
                 setEditFullName(row.original.fullName);
@@ -205,7 +208,7 @@ export function UsersPage() {
             </Button>
             <Button
               variant="ghost"
-              size="sm"
+              size="row"
               onClick={() => {
                 setRoleTarget(row.original);
                 setSelectedRoleCodes(row.original.roles);
@@ -214,7 +217,15 @@ export function UsersPage() {
             >
               Vai trò
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => setStatusTarget(row.original)}>
+            <Button
+              variant="ghost"
+              size="row"
+              className={cn(
+                'text-muted',
+                row.original.status === 'ACTIVE' ? 'enabled:hover:text-status-danger' : 'enabled:hover:text-ink',
+              )}
+              onClick={() => setStatusTarget(row.original)}
+            >
               {row.original.status === 'ACTIVE' ? 'Vô hiệu hóa' : 'Kích hoạt'}
             </Button>
           </div>
@@ -259,6 +270,8 @@ export function UsersPage() {
         data={query.data?.items ?? []}
         getRowId={(r) => r.id}
         loading={query.isLoading}
+        fetching={query.isPlaceholderData}
+        refreshing={query.isFetching}
         errorMessage={query.error ? extractUserError(query.error).message : null}
         onRetry={() => void query.refetch()}
         emptyMessage="Không tìm thấy tài khoản nào."
@@ -311,8 +324,23 @@ export function UsersPage() {
         }
       />
 
-      <Drawer open={createOpen} onClose={() => setCreateOpen(false)} title="Thêm tài khoản mới">
+      <Drawer
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Thêm tài khoản mới"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" form="user-create-form" variant="primary" loading={createMutation.isPending}>
+              Tạo tài khoản
+            </Button>
+          </>
+        }
+      >
         <form
+          id="user-create-form"
           noValidate
           onSubmit={handleSubmit((v) => createMutation.mutate(v))}
           className="flex flex-col gap-3.5"
@@ -340,14 +368,6 @@ export function UsersPage() {
               {...register('roleCode')}
             />
           </FormField>
-          <div className="pt-3 border-t border-line flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" variant="primary" loading={createMutation.isPending}>
-              Tạo tài khoản
-            </Button>
-          </div>
         </form>
       </Drawer>
 
@@ -355,8 +375,19 @@ export function UsersPage() {
         open={Boolean(editTarget)}
         onClose={() => setEditTarget(null)}
         title={editTarget ? `Sửa tài khoản — ${editTarget.username}` : ''}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditTarget(null)}>
+              Hủy
+            </Button>
+            <Button type="submit" form="user-edit-form" variant="primary" loading={updateMutation.isPending}>
+              Lưu thay đổi
+            </Button>
+          </>
+        }
       >
         <form
+          id="user-edit-form"
           onSubmit={(e) => {
             e.preventDefault();
             updateMutation.mutate();
@@ -376,10 +407,6 @@ export function UsersPage() {
           <FormField label="Số điện thoại" htmlFor="eu-phone">
             <Input id="eu-phone" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
           </FormField>
-          <div className="pt-3 border-t border-line flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setEditTarget(null)}>Hủy</Button>
-            <Button type="submit" variant="primary" loading={updateMutation.isPending}>Lưu thay đổi</Button>
-          </div>
         </form>
       </Drawer>
 
@@ -409,7 +436,7 @@ export function UsersPage() {
               <Checkbox
                 key={r.code}
                 id={`role-${r.code}`}
-                label={`${r.label} (${r.code})`}
+                label={r.label}
                 checked={selectedRoleCodes.includes(r.code)}
                 onChange={(e) => {
                   if (e.target.checked) setSelectedRoleCodes((prev) => [...prev, r.code]);
@@ -446,15 +473,18 @@ export function UsersPage() {
           <p className="text-[13px] text-muted">
             Cột chuẩn: <code className="text-ink">username, email, password, fullName, studentOrStaffCode, roleCode</code>
           </p>
-          <input
-            type="file"
-            accept=".csv,.xlsx"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) importMutation.mutate(f);
-            }}
-            className="text-[13px]"
-          />
+          <FormField label="Tệp danh sách" htmlFor="users-import-file">
+            <input
+              id="users-import-file"
+              type="file"
+              accept=".csv,.xlsx"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) importMutation.mutate(f);
+              }}
+              className="text-[13px]"
+            />
+          </FormField>
           {importResult && (
             <div className="border border-line p-3 bg-subtle text-[13px] flex flex-col gap-2">
               <div>

@@ -7,6 +7,7 @@ import com.examguard.config.BiometricProperties;
 import com.examguard.modules.attempts.entity.ExamAttemptEntity;
 import com.examguard.modules.attempts.repository.ExamAttemptRepository;
 import com.examguard.modules.attempts.service.AttemptCommandService;
+import com.examguard.modules.control.service.TeacherControlService;
 import com.examguard.modules.face.client.AiFaceClient;
 import com.examguard.modules.face.client.AiFaceClient.*;
 import com.examguard.modules.face.dto.FaceDtos.*;
@@ -37,9 +38,7 @@ public class FaceVerificationService {
     private static final Logger log = LoggerFactory.getLogger(FaceVerificationService.class);
 
     private static final List<String> CHALLENGE_TYPES = List.of("BLINK", "TURN_LEFT", "TURN_RIGHT");
-    private static final Set<String> VERIFIABLE_ATTEMPT_STATES = Set.of(
-            "AUTHENTICATING", "RECONNECTING", "REQUIRES_REVIEW", "IN_PROGRESS"
-    );
+    private static final Set<String> CHECK_IN_STATES = Set.of("AUTHENTICATING", "REQUIRES_REVIEW");
     private static final Set<String> FAILED_DECISIONS = Set.of("NOT_VERIFIED", "RETRY_REQUIRED");
 
     private final SecureRandom secureRandom = new SecureRandom();
@@ -50,6 +49,7 @@ public class FaceVerificationService {
     private final AiInferenceLogRepository aiInferenceLogRepository;
     private final ExamAttemptRepository attemptRepository;
     private final AttemptCommandService attemptCommandService;
+    private final TeacherControlService teacherControlService;
     private final IncidentService incidentService;
     private final AiFaceClient aiFaceClient;
     private final BiometricCryptoService cryptoService;
@@ -66,6 +66,7 @@ public class FaceVerificationService {
             AiInferenceLogRepository aiInferenceLogRepository,
             ExamAttemptRepository attemptRepository,
             AttemptCommandService attemptCommandService,
+            TeacherControlService teacherControlService,
             IncidentService incidentService,
             AiFaceClient aiFaceClient,
             BiometricCryptoService cryptoService,
@@ -81,6 +82,7 @@ public class FaceVerificationService {
         this.aiInferenceLogRepository = aiInferenceLogRepository;
         this.attemptRepository = attemptRepository;
         this.attemptCommandService = attemptCommandService;
+        this.teacherControlService = teacherControlService;
         this.incidentService = incidentService;
         this.aiFaceClient = aiFaceClient;
         this.cryptoService = cryptoService;
@@ -99,14 +101,23 @@ public class FaceVerificationService {
         if (!attempt.getStudentId().equals(actor.userId())) {
             throw new AppException(ErrorCode.ACCESS_DENIED, "Cannot request verification challenge for another student");
         }
-        if (!VERIFIABLE_ATTEMPT_STATES.contains(attempt.getStatus())) {
+        boolean reverifying = attempt.getReverifyRequestedAt() != null
+                && AttemptCommandService.IN_EXAM_STATES.contains(attempt.getStatus());
+        if (!reverifying && !CHECK_IN_STATES.contains(attempt.getStatus())) {
             throw new AppException(ErrorCode.INVALID_STATE_TRANSITION,
                     "Attempt is not in a verifiable state: " + attempt.getStatus());
         }
 
         FaceProfileEntity profile = profileRepository.findByUserId(actor.userId())
                 .filter(p -> "ACTIVE".equals(p.getStatus()) && p.getEncryptedEmbedding() != null)
-                .orElseThrow(() -> new AppException(ErrorCode.FACE_PROFILE_REQUIRED, "Active face profile required"));
+                .orElseThrow(() -> {
+                    if (reverifying) {
+                        requiresNewTx.executeWithoutResult(status -> escalateReverification(attempt,
+                                "Thí sinh chưa có khuôn mặt mẫu — cần kiểm tra trực tiếp",
+                                "Không thể đối chiếu tự động vì thí sinh chưa đăng ký khuôn mặt mẫu."));
+                    }
+                    return new AppException(ErrorCode.FACE_PROFILE_REQUIRED, "Active face profile required");
+                });
 
         String challengeType = CHALLENGE_TYPES.get(secureRandom.nextInt(CHALLENGE_TYPES.size()));
         String nonce = generateNonce();
@@ -171,9 +182,9 @@ public class FaceVerificationService {
 
         // 3. Call AI service with configured timeout (8s). Resilience: failure -> SERVICE_UNAVAILABLE + MANUAL_REVIEW fallback
         long startNs = System.nanoTime();
-        AiVerifyLivenessResponse aiResp;
+        AiVerifyLivenessResponse answer;
         try {
-            aiResp = aiFaceClient.verifyLiveness(challenge.getChallengeType(), req.framesBase64());
+            answer = aiFaceClient.verifyLiveness(challenge.getChallengeType(), req.framesBase64());
         } catch (AiPayloadTooLargeException ex) {
             int ms = elapsedMs(startNs);
             recordInferenceLog(traceId, "VERIFY_LIVENESS", null, null, "PAYLOAD_TOO_LARGE", 413, ms, "FILE_TOO_LARGE");
@@ -182,8 +193,13 @@ public class FaceVerificationService {
             int ms = elapsedMs(startNs);
             log.warn("Face verification AI fallback [attemptId={}, traceId={}, err={}]",
                     req.attemptId(), traceId, ex.getErrorCode());
-            return persistUnavailableOutcome(req, challenge, actor.userId(), defaultModel, threshold, ms, traceId, ex);
+            if (!ex.isUnreadableImage()) {
+                return persistUnavailableOutcome(req, challenge, actor.userId(), defaultModel, threshold, ms, traceId, ex);
+            }
+            // Not an outage: it counts as a failed try, so sending rubbish does not end a pending check.
+            answer = AiVerifyLivenessResponse.unreadable(ms);
         }
+        final AiVerifyLivenessResponse aiResp = answer;
 
         int latencyMs = aiResp.latencyMs() > 0 ? aiResp.latencyMs() : elapsedMs(startNs);
         ModelRegistryEntity usedModel = resolveModelRegistry(aiResp.modelName(), aiResp.modelVersion(), defaultModel);
@@ -227,8 +243,14 @@ public class FaceVerificationService {
             recordInferenceLog(traceId, "VERIFY_LIVENESS", aiResp.modelName(), aiResp.modelVersion(),
                     aiResp.status(), 200, latencyMs, "OK".equals(aiResp.status()) ? null : aiResp.status());
 
-            long priorFailures = verificationLogRepository.countByAttemptIdAndPhaseAndDecisionIn(
-                    req.attemptId(), "PRE_EXAM", FAILED_DECISIONS);
+            ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(req.attemptId())
+                    .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+            boolean midExam = attempt.getStartedAt() != null;
+            long priorFailures = midExam
+                    ? verificationLogRepository.countByAttemptIdAndPhaseAndDecisionInAndCreatedAtGreaterThanEqual(
+                            req.attemptId(), "REVERIFY", FAILED_DECISIONS, reverifyWindowStart(attempt, challenge))
+                    : verificationLogRepository.countByAttemptIdAndPhaseAndDecisionIn(
+                            req.attemptId(), "PRE_EXAM", FAILED_DECISIONS);
 
             String effectiveDecision = initialDecision;
             boolean fallbackManual = false;
@@ -251,7 +273,7 @@ public class FaceVerificationService {
             vlog.setId(UUID.randomUUID());
             vlog.setAttemptId(req.attemptId());
             vlog.setUserId(actor.userId());
-            vlog.setPhase("PRE_EXAM");
+            vlog.setPhase(midExam ? "REVERIFY" : "PRE_EXAM");
             vlog.setModelRegistryId(usedModel != null ? usedModel.getId() : null);
             vlog.setSimilarityScore(finalSimilarity);
             vlog.setThresholdUsed(threshold);
@@ -271,7 +293,17 @@ public class FaceVerificationService {
             livenessLogRepository.save(livenessEntity);
 
             String attemptStatus;
-            if ("VERIFIED".equals(effectiveDecision)) {
+            if (midExam) {
+                // A mid-exam check never changes the attempt itself; it only informs the teacher.
+                attemptStatus = attempt.getStatus();
+                if ("VERIFIED".equals(effectiveDecision)) {
+                    teacherControlService.completeReverification(req.attemptId(), effectiveDecision);
+                } else if ("MANUAL_REVIEW".equals(effectiveDecision)) {
+                    escalateReverification(attempt,
+                            "Xác thực lại khuôn mặt giữa giờ không thành công — cần kiểm tra trực tiếp",
+                            "Thí sinh đã thử " + maxRetries + " lần nhưng chưa khớp. Bài thi vẫn tiếp tục chờ giám thị xác nhận.");
+                }
+            } else if ("VERIFIED".equals(effectiveDecision)) {
                 attemptStatus = attemptCommandService.markReadyByFaceVerification(req.attemptId());
             } else if ("MANUAL_REVIEW".equals(effectiveDecision)) {
                 attemptStatus = attemptCommandService.markRequiresReviewFromAuth(req.attemptId(),
@@ -319,6 +351,9 @@ public class FaceVerificationService {
             AiServiceUnavailableException ex
     ) {
         return requiresNewTx.execute(status -> {
+            ExamAttemptEntity attempt = attemptRepository.findByIdForUpdate(req.attemptId())
+                    .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND, "Attempt not found"));
+            boolean midExam = attempt.getStartedAt() != null;
             recordInferenceLog(traceId, "VERIFY_LIVENESS",
                     defaultModel != null ? defaultModel.getModelName() : null,
                     defaultModel != null ? defaultModel.getModelVersion() : null,
@@ -328,7 +363,7 @@ public class FaceVerificationService {
             vlog.setId(UUID.randomUUID());
             vlog.setAttemptId(req.attemptId());
             vlog.setUserId(userId);
-            vlog.setPhase("PRE_EXAM");
+            vlog.setPhase(midExam ? "REVERIFY" : "PRE_EXAM");
             vlog.setModelRegistryId(defaultModel != null ? defaultModel.getId() : null);
             vlog.setThresholdUsed(threshold);
             vlog.setDecision("SERVICE_UNAVAILABLE");
@@ -345,16 +380,20 @@ public class FaceVerificationService {
             livenessLogRepository.save(livenessEntity);
 
             // Never flag cheating on AI outage: route calmly to MANUAL_REVIEW per §3 #5 & §8
-            String attemptStatus = attemptCommandService.markRequiresReviewFromAuth(
-                    req.attemptId(), "Dịch vụ xác thực khuôn mặt tạm gián đoạn — chuyển giám thị xác nhận");
-            attemptRepository.findById(req.attemptId()).ifPresent(att ->
-                    incidentService.openSystemIncident(
-                            att.getSessionId(), att.getId(), userId,
-                            "AI_SERVICE_UNAVAILABLE", "MEDIUM",
-                            "Dịch vụ AI xác thực khuôn mặt tạm gián đoạn",
-                            "Hệ thống chuyển thí sinh sang xác nhận thủ công để tránh gián đoạn làm bài.",
-                            userId
-                    ));
+            String attemptStatus = midExam
+                    ? attempt.getStatus()
+                    : attemptCommandService.markRequiresReviewFromAuth(
+                            req.attemptId(), "Dịch vụ xác thực khuôn mặt tạm gián đoạn — chuyển giám thị xác nhận");
+            incidentService.openSystemIncident(
+                    attempt.getSessionId(), attempt.getId(), userId,
+                    "AI_SERVICE_UNAVAILABLE", "MEDIUM",
+                    "Dịch vụ AI xác thực khuôn mặt tạm gián đoạn",
+                    "Hệ thống chuyển thí sinh sang xác nhận thủ công để tránh gián đoạn làm bài.",
+                    userId
+            );
+            if (midExam) {
+                teacherControlService.completeReverification(req.attemptId(), "SERVICE_UNAVAILABLE");
+            }
 
             return new VerifyFaceResponse(
                     vlog.getId(),
@@ -372,6 +411,19 @@ public class FaceVerificationService {
                     null
             );
         });
+    }
+
+    /** Hands a mid-exam check the AI could not settle over to a human. */
+    private void escalateReverification(ExamAttemptEntity attempt, String summary, String description) {
+        incidentService.openSystemIncident(
+                attempt.getSessionId(), attempt.getId(), attempt.getStudentId(),
+                "FACE_REPEATED_MISMATCH", "HIGH", summary, description, attempt.getStudentId());
+        teacherControlService.completeReverification(attempt.getId(), "MANUAL_REVIEW");
+    }
+
+    /** Failures before the current request must not use up the student's retries. */
+    private static Instant reverifyWindowStart(ExamAttemptEntity attempt, LivenessLogEntity challenge) {
+        return attempt.getReverifyRequestedAt() != null ? attempt.getReverifyRequestedAt() : challenge.getCreatedAt();
     }
 
     private ModelRegistryEntity resolveModelRegistry(String name, String ver, ModelRegistryEntity fallback) {

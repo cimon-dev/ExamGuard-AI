@@ -8,8 +8,10 @@ import {
   ConfirmActionDialog,
   DataTable,
   Drawer,
+  ErrorState,
   FormField,
   Input,
+  LoadingState,
   Select,
   StatusTag,
   Tabs,
@@ -17,6 +19,7 @@ import {
 } from '@/components/ui';
 import { usersApi } from '@/features/users/users.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDate } from '@/lib/format';
 import {
   orgApi,
   type AcademicTermItem,
@@ -177,7 +180,7 @@ export function OrganizationPage() {
         header: 'Thao tác',
         cell: ({ row }) =>
           row.original.status === 'ACTIVE' ? (
-            <Button size="sm" variant="secondary" onClick={() => setArchiveTarget({ kind: 'dept', id: row.original.id, label: row.original.name })}>
+            <Button size="row" variant="ghost" onClick={() => setArchiveTarget({ kind: 'dept', id: row.original.id, label: row.original.name })}>
               Lưu trữ
             </Button>
           ) : null,
@@ -190,8 +193,8 @@ export function OrganizationPage() {
     () => [
       { accessorKey: 'code', header: 'Mã học kỳ' },
       { accessorKey: 'name', header: 'Tên học kỳ' },
-      { accessorKey: 'startDate', header: 'Bắt đầu' },
-      { accessorKey: 'endDate', header: 'Kết thúc' },
+      { accessorKey: 'startDate', header: 'Bắt đầu', cell: ({ row }) => formatDate(row.original.startDate) },
+      { accessorKey: 'endDate', header: 'Kết thúc', cell: ({ row }) => formatDate(row.original.endDate) },
       { accessorKey: 'status', header: 'Trạng thái', cell: ({ row }) => renderStatus(row.original.status) },
     ],
     [],
@@ -201,14 +204,14 @@ export function OrganizationPage() {
     () => [
       { accessorKey: 'code', header: 'Mã môn' },
       { accessorKey: 'name', header: 'Tên môn học' },
-      { accessorKey: 'credits', header: 'Số tín chỉ' },
+      { accessorKey: 'credits', header: 'Số tín chỉ', meta: { align: 'right' } },
       { accessorKey: 'status', header: 'Trạng thái', cell: ({ row }) => renderStatus(row.original.status) },
       {
         id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) =>
           row.original.status === 'ACTIVE' ? (
-            <Button size="sm" variant="secondary" onClick={() => setArchiveTarget({ kind: 'subject', id: row.original.id, label: row.original.name })}>
+            <Button size="row" variant="ghost" onClick={() => setArchiveTarget({ kind: 'subject', id: row.original.id, label: row.original.name })}>
               Lưu trữ
             </Button>
           ) : null,
@@ -226,13 +229,13 @@ export function OrganizationPage() {
         id: 'actions',
         header: 'Thao tác',
         cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setRosterClass(row.original)}>
+          <div className="flex items-center justify-end gap-1">
+            <Button size="row" variant="ghost" onClick={() => setRosterClass(row.original)}>
               <Users className="h-4 w-4" aria-hidden="true" />
               <span>Giảng viên & SV</span>
             </Button>
             {row.original.status === 'ACTIVE' && (
-              <Button size="sm" variant="secondary" onClick={() => setArchiveTarget({ kind: 'class', id: row.original.id, label: row.original.name })}>
+              <Button size="row" variant="ghost" onClick={() => setArchiveTarget({ kind: 'class', id: row.original.id, label: row.original.name })}>
                 Lưu trữ
               </Button>
             )}
@@ -273,15 +276,70 @@ export function OrganizationPage() {
           ]}
         />
 
-        {tab === 'orgs' && <DataTable columns={orgCols} data={orgsQuery.data ?? []} loading={orgsQuery.isLoading} />}
-        {tab === 'depts' && <DataTable columns={deptCols} data={deptsQuery.data ?? []} loading={deptsQuery.isLoading} />}
-        {tab === 'terms' && <DataTable columns={termCols} data={termsQuery.data ?? []} loading={termsQuery.isLoading} />}
-        {tab === 'subjects' && <DataTable columns={subjectCols} data={subjectsQuery.data ?? []} loading={subjectsQuery.isLoading} />}
-        {tab === 'classes' && <DataTable columns={classCols} data={classesQuery.data ?? []} loading={classesQuery.isLoading} />}
+        {tab === 'orgs' && (
+          <DataTable
+            columns={orgCols}
+            data={orgsQuery.data ?? []}
+            loading={orgsQuery.isLoading}
+            errorMessage={orgsQuery.error ? extractUserError(orgsQuery.error).message : null}
+            onRetry={() => void orgsQuery.refetch()}
+          />
+        )}
+        {tab === 'depts' && (
+          <DataTable
+            columns={deptCols}
+            data={deptsQuery.data ?? []}
+            loading={deptsQuery.isLoading}
+            errorMessage={deptsQuery.error ? extractUserError(deptsQuery.error).message : null}
+            onRetry={() => void deptsQuery.refetch()}
+          />
+        )}
+        {tab === 'terms' && (
+          <DataTable
+            columns={termCols}
+            data={termsQuery.data ?? []}
+            loading={termsQuery.isLoading}
+            errorMessage={termsQuery.error ? extractUserError(termsQuery.error).message : null}
+            onRetry={() => void termsQuery.refetch()}
+          />
+        )}
+        {tab === 'subjects' && (
+          <DataTable
+            columns={subjectCols}
+            data={subjectsQuery.data ?? []}
+            loading={subjectsQuery.isLoading}
+            errorMessage={subjectsQuery.error ? extractUserError(subjectsQuery.error).message : null}
+            onRetry={() => void subjectsQuery.refetch()}
+          />
+        )}
+        {tab === 'classes' && (
+          <DataTable
+            columns={classCols}
+            data={classesQuery.data ?? []}
+            loading={classesQuery.isLoading}
+            errorMessage={classesQuery.error ? extractUserError(classesQuery.error).message : null}
+            onRetry={() => void classesQuery.refetch()}
+          />
+        )}
       </div>
 
-      <Drawer open={createOpen} onClose={() => setCreateOpen(false)} title="Thêm danh mục mới">
+      <Drawer
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Thêm danh mục mới"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" form="org-create-form" variant="primary" loading={createMutation.isPending}>
+              Lưu
+            </Button>
+          </>
+        }
+      >
         <form
+          id="org-create-form"
           onSubmit={(e) => {
             e.preventDefault();
             createMutation.mutate();
@@ -352,11 +410,6 @@ export function OrganizationPage() {
               </FormField>
             </div>
           )}
-
-          <div className="pt-3 border-t border-line flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setCreateOpen(false)}>Hủy</Button>
-            <Button type="submit" variant="primary" loading={createMutation.isPending}>Lưu</Button>
-          </div>
         </form>
       </Drawer>
 
@@ -369,9 +422,10 @@ export function OrganizationPage() {
         {rosterClass && (
           <div className="flex flex-col gap-6">
             <section className="flex flex-col gap-2.5">
-              <h3 className="text-[14px] font-semibold">Giảng viên phụ trách</h3>
+              <h3 className="text-[13px] leading-5 font-semibold">Giảng viên phụ trách</h3>
               <div className="flex items-center gap-2">
                 <Select
+                  aria-label="Chọn giảng viên"
                   value={pickTeacherId}
                   onChange={(e) => setPickTeacherId(e.target.value)}
                   placeholderOption="Chọn giảng viên..."
@@ -380,39 +434,52 @@ export function OrganizationPage() {
                     label: `${u.fullName} (${u.username})`,
                   }))}
                 />
-                <Button variant="primary" size="sm" disabled={!pickTeacherId} onClick={() => assignTeacherMut.mutate()}>
+                <Button variant="primary" size="md" disabled={!pickTeacherId} onClick={() => assignTeacherMut.mutate()}>
                   Gán
                 </Button>
               </div>
-              <ul className="border border-line divide-y divide-line text-[13px]">
-                {(classTeachersQuery.data ?? []).length === 0 ? (
-                  <li className="px-3 py-2 text-muted">Chưa phân công giảng viên.</li>
+              <div className="border border-line text-[13px]">
+                {classTeachersQuery.isPending ? (
+                  <LoadingState bare />
+                ) : classTeachersQuery.isError ? (
+                  <ErrorState
+                    bare
+                    message={extractUserError(classTeachersQuery.error).message}
+                    onRetry={() => void classTeachersQuery.refetch()}
+                  />
+                ) : classTeachersQuery.data.length === 0 ? (
+                  <p className="px-3 py-2 text-muted">Chưa phân công giảng viên.</p>
                 ) : (
-                  (classTeachersQuery.data ?? []).map((t) => (
-                    <li key={t.id} className="px-3 py-2 flex items-center justify-between">
-                      <span>{t.fullName} ({t.username})</span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          void orgApi
-                            .removeTeacher(rosterClass.id, t.teacherId)
-                            .then(() => queryClient.invalidateQueries({ queryKey: ['class-teachers', rosterClass.id] }))
-                        }
-                      >
-                        Gỡ
-                      </Button>
-                    </li>
-                  ))
+                  <ul className="divide-y divide-line">
+                    {classTeachersQuery.data.map((t) => (
+                      <li key={t.id} className="px-3 py-2 flex items-center justify-between">
+                        <span>{t.fullName} ({t.username})</span>
+                        <Button
+                          size="row"
+                          variant="ghost"
+                          onClick={() =>
+                            void orgApi
+                              .removeTeacher(rosterClass.id, t.teacherId)
+                              .then(() => queryClient.invalidateQueries({ queryKey: ['class-teachers', rosterClass.id] }))
+                              .catch((err) => notify(extractUserError(err).message, 'danger'))
+                          }
+                        >
+                          Gỡ
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </ul>
+              </div>
             </section>
 
             <section className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[14px] font-semibold">Danh sách sinh viên ({classStudentsQuery.data?.length ?? 0})</h3>
+                <h3 className="text-[13px] leading-5 font-semibold">
+                  Danh sách sinh viên{classStudentsQuery.data ? ` (${classStudentsQuery.data.length})` : ''}
+                </h3>
                 <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center h-[32px] px-3 border border-line bg-page hover:bg-subtle text-[13px] font-medium cursor-pointer">
+                  <label className="inline-flex items-center h-[32px] px-3 border border-line-strong bg-page hover:bg-hover active:bg-line text-[13px] font-medium cursor-pointer transition-colors">
                     <span>Nhập CSV</span>
                     <input
                       type="file"
@@ -455,6 +522,7 @@ export function OrganizationPage() {
               </div>
               <div className="flex items-center gap-2">
                 <Select
+                  aria-label="Chọn sinh viên"
                   value={pickStudentId}
                   onChange={(e) => setPickStudentId(e.target.value)}
                   placeholderOption="Chọn sinh viên..."
@@ -463,32 +531,43 @@ export function OrganizationPage() {
                     label: `${u.fullName} (${u.studentOrStaffCode ?? u.username})`,
                   }))}
                 />
-                <Button variant="primary" size="sm" disabled={!pickStudentId} onClick={() => enrollStudentMut.mutate()}>
+                <Button variant="primary" size="md" disabled={!pickStudentId} onClick={() => enrollStudentMut.mutate()}>
                   Thêm
                 </Button>
               </div>
-              <ul className="border border-line divide-y divide-line text-[13px] max-h-64 overflow-y-auto">
-                {(classStudentsQuery.data ?? []).length === 0 ? (
-                  <li className="px-3 py-2 text-muted">Chưa có sinh viên trong lớp.</li>
+              <div className="border border-line text-[13px] max-h-64 overflow-y-auto">
+                {classStudentsQuery.isPending ? (
+                  <LoadingState bare />
+                ) : classStudentsQuery.isError ? (
+                  <ErrorState
+                    bare
+                    message={extractUserError(classStudentsQuery.error).message}
+                    onRetry={() => void classStudentsQuery.refetch()}
+                  />
+                ) : classStudentsQuery.data.length === 0 ? (
+                  <p className="px-3 py-2 text-muted">Chưa có sinh viên trong lớp.</p>
                 ) : (
-                  (classStudentsQuery.data ?? []).map((s) => (
-                    <li key={s.studentId} className="px-3 py-2 flex items-center justify-between">
-                      <span>{s.fullName} — {s.studentCode ?? s.username}</span>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          void orgApi
-                            .removeStudent(rosterClass.id, s.studentId)
-                            .then(() => queryClient.invalidateQueries({ queryKey: ['class-students', rosterClass.id] }))
-                        }
-                      >
-                        Gỡ
-                      </Button>
-                    </li>
-                  ))
+                  <ul className="divide-y divide-line">
+                    {classStudentsQuery.data.map((s) => (
+                      <li key={s.studentId} className="px-3 py-2 flex items-center justify-between">
+                        <span>{s.fullName} — {s.studentCode ?? s.username}</span>
+                        <Button
+                          size="row"
+                          variant="ghost"
+                          onClick={() =>
+                            void orgApi
+                              .removeStudent(rosterClass.id, s.studentId)
+                              .then(() => queryClient.invalidateQueries({ queryKey: ['class-students', rosterClass.id] }))
+                              .catch((err) => notify(extractUserError(err).message, 'danger'))
+                          }
+                        >
+                          Gỡ
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </ul>
+              </div>
             </section>
           </div>
         )}

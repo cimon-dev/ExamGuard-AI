@@ -12,18 +12,25 @@ import {
   useToast,
 } from '@/components/ui';
 import { attemptsApi, type AttemptState } from '@/features/attempts/attempts.api';
+import { cn } from '@/lib/cn';
 import { extractUserError, getUserErrorMessage } from '@/lib/error-messages';
-import { faceApi, type FaceChallengeResponse, type VerifyFaceResponse } from './face.api';
+import { formatTime } from '@/lib/format';
+import { faceApi } from './face.api';
+import { useFaceVerification } from './useFaceVerification';
 import { useWebcam } from './useWebcam';
 
 type CheckInStep = 1 | 2 | 3;
+
+/** Longer delays overflow the browser timer and would fire at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export function SessionCheckInPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
   const { notify } = useToast();
 
-  const { videoRef, state: cameraState, errorMessage: cameraError, startCamera, stopCamera, captureBurst } = useWebcam();
+  const webcam = useWebcam();
+  const { videoRef, state: cameraState, errorMessage: cameraError, startCamera, stopCamera } = webcam;
 
   const [step, setStep] = useState<CheckInStep>(1);
   const [rulesAccepted, setRulesAccepted] = useState(false);
@@ -32,11 +39,24 @@ export function SessionCheckInPage() {
   const [initLoading, setInitLoading] = useState(true);
   const [initError, setInitError] = useState<string | null>(null);
 
-  const [challenge, setChallenge] = useState<FaceChallengeResponse | null>(null);
-  const [challengeError, setChallengeError] = useState<string | null>(null);
-  const [capturingProgress, setCapturingProgress] = useState<string | null>(null);
-  const [verifyResult, setVerifyResult] = useState<VerifyFaceResponse | null>(null);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [startsInMs, setStartsInMs] = useState(0);
+
+  const {
+    challenge,
+    challengeError,
+    challengeLoading,
+    requestChallenge,
+    verify,
+    verifying,
+    verifyError,
+    result: verifyResult,
+    progress: capturingProgress,
+  } = useFaceVerification(webcam, (res) => {
+    setAttempt((prev) => (prev ? { ...prev, status: res.attemptStatus } : prev));
+    if (res.decision === 'VERIFIED') {
+      notify('Xác thực khuôn mặt thành công.', 'success');
+    }
+  });
 
   const profileQuery = useQuery({
     queryKey: ['face-profile-me'],
@@ -50,6 +70,7 @@ export function SessionCheckInPage() {
     try {
       const state = await attemptsApi.enterSession(sessionId);
       setAttempt(state);
+      setStartsInMs(Math.max(0, Date.parse(state.sessionStartsAt) - Date.parse(state.serverNow)));
       if (state.status === 'IN_PROGRESS' || state.status === 'INTERRUPTED' || state.status === 'RECONNECTING') {
         navigate(`/student/attempts/${state.attemptId}`, { replace: true });
         return;
@@ -69,19 +90,12 @@ export function SessionCheckInPage() {
     void loadAttemptState();
   }, [loadAttemptState]);
 
-  const challengeMutation = useMutation({
-    mutationFn: async (attemptId: string) => {
-      setChallengeError(null);
-      setVerifyError(null);
-      return faceApi.createChallenge(attemptId);
-    },
-    onSuccess: (data) => {
-      setChallenge(data);
-    },
-    onError: (err) => {
-      setChallengeError(extractUserError(err).message);
-    },
-  });
+  // The start button opens by itself once the server-side start time is reached
+  useEffect(() => {
+    if (startsInMs <= 0 || startsInMs > MAX_TIMEOUT_MS) return;
+    const id = window.setTimeout(() => setStartsInMs(0), startsInMs);
+    return () => window.clearTimeout(id);
+  }, [startsInMs]);
 
   // Automatically request a challenge when entering Step 3 in AUTHENTICATING state
   useEffect(() => {
@@ -92,58 +106,19 @@ export function SessionCheckInPage() {
       attempt.status === 'AUTHENTICATING' &&
       profileQuery.data?.enrolled &&
       !challenge &&
-      !challengeMutation.isPending &&
-      !challengeError
+      !challengeLoading &&
+      !challengeError &&
+      !verifying
     ) {
-      challengeMutation.mutate(attempt.attemptId);
+      requestChallenge(attempt.attemptId);
     }
-  }, [step, attempt, profileQuery.data?.enrolled, challenge, challengeMutation, challengeError]);
+  }, [step, attempt, profileQuery.data?.enrolled, challenge, challengeLoading, challengeError, requestChallenge, verifying]);
 
-  const verifyMutation = useMutation({
-    mutationFn: async () => {
-      if (!attempt || !challenge) throw new Error('Thiếu thử thách xác thực.');
-      setVerifyError(null);
-      setVerifyResult(null);
-
-      const ok = await startCamera();
-      if (!ok) {
-        throw new Error('Vui lòng cấp quyền camera trước khi xác thực.');
-      }
-
-      const required = challenge.requiredFrames || 6;
-      setCapturingProgress(`Đang ghi nhận 0/${required} khung hình...`);
-      const frames = await captureBurst(required, 340, (n, total) => {
-        setCapturingProgress(`Đang ghi nhận ${n}/${total} khung hình...`);
-      });
-      setCapturingProgress('Đang đối chiếu khuôn mặt...');
-
-      if (frames.length < 3) {
-        throw new Error('Không thể ghi nhận đủ khung hình từ camera. Vui lòng thử lại.');
-      }
-
-      return faceApi.verifyFace({
-        challengeId: challenge.challengeId,
-        nonce: challenge.nonce,
-        attemptId: attempt.attemptId,
-        framesBase64: frames,
-      });
-    },
-    onSuccess: (res) => {
-      setCapturingProgress(null);
-      setVerifyResult(res);
-      setChallenge(null);
-      setAttempt((prev) => (prev ? { ...prev, status: res.attemptStatus } : prev));
-      if (res.decision === 'VERIFIED') {
-        notify('Xác thực khuôn mặt thành công.', 'success');
-      }
-    },
-    onError: (err) => {
-      setCapturingProgress(null);
-      setChallenge(null);
-      const msg = err instanceof Error && !('isAxiosError' in err) ? err.message : extractUserError(err).message;
-      setVerifyError(msg);
-    },
-  });
+  // Once cleared, step 3 no longer shows the camera, so it must not keep recording either
+  const cameraDone = step === 3 && attempt !== null && (!attempt.requireFaceVerification || attempt.status === 'READY');
+  useEffect(() => {
+    if (cameraDone) stopCamera();
+  }, [cameraDone, stopCamera]);
 
   const startExamMutation = useMutation({
     mutationFn: async () => {
@@ -200,6 +175,15 @@ export function SessionCheckInPage() {
   const alreadyCleared = !faceRequired || attempt.status === 'READY';
   const profileEnrolled = Boolean(profileQuery.data?.enrolled);
   const canProceedStep2 = isOnline && (alreadyCleared || (cameraState === 'ready' && profileEnrolled));
+  const missing = [
+    !isOnline && 'kết nối mạng',
+    !alreadyCleared && cameraState !== 'ready' && 'camera',
+    !alreadyCleared && !profileQuery.isLoading && !profileEnrolled && 'khuôn mặt mẫu',
+  ].filter(Boolean);
+  const awaitingReview =
+    attempt.status === 'REQUIRES_REVIEW' ||
+    verifyResult?.decision === 'MANUAL_REVIEW' ||
+    verifyResult?.decision === 'SERVICE_UNAVAILABLE';
 
   const steps: { id: CheckInStep; label: string }[] = [
     { id: 1, label: '1. Quy chế & Đồng ý' },
@@ -210,7 +194,7 @@ export function SessionCheckInPage() {
   return (
     <div className="min-h-screen bg-page text-ink flex flex-col">
       {/* Minimal 48px Top Header (No Admin Sidebar) */}
-      <header className="h-12 border-b border-line bg-page px-5 flex items-center justify-between shrink-0">
+      <header className="h-12 border-b border-line bg-page px-4 sm:px-5 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-[14px] font-semibold tracking-tight text-ink">ExamGuard AI</span>
           <span className="text-line">|</span>
@@ -231,7 +215,7 @@ export function SessionCheckInPage() {
         </Button>
       </header>
 
-      <main className="mx-auto w-full max-w-4xl px-5 py-6 space-y-5 flex-1">
+      <main className="mx-auto w-full max-w-4xl px-4 sm:px-5 py-6 space-y-5 flex-1">
         {/* Flat 3-Step Bar */}
         <nav aria-label="Tiến trình check-in" className="grid grid-cols-3 border border-line bg-page">
           {steps.map((s, idx) => {
@@ -240,12 +224,16 @@ export function SessionCheckInPage() {
             return (
               <div
                 key={s.id}
-                className={`px-4 py-2.5 text-[13px] font-medium flex items-center justify-between ${
-                  idx > 0 ? 'border-l border-line' : ''
-                } ${active ? 'bg-subtle text-primary border-b-2 border-b-primary' : done ? 'text-ink' : 'text-muted'}`}
+                aria-current={active ? 'step' : undefined}
+                className={cn(
+                  'px-3 sm:px-4 py-2.5 text-[13px] font-medium flex items-center justify-between gap-2 border-b-2',
+                  idx > 0 && 'border-l border-l-line',
+                  active ? 'bg-subtle text-primary border-b-primary' : 'border-b-transparent',
+                  !active && (done ? 'text-ink' : 'text-muted'),
+                )}
               >
                 <span>{s.label}</span>
-                {done ? <CheckCircle2 className="h-4 w-4 text-status-success" aria-hidden="true" /> : null}
+                {done ? <CheckCircle2 className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" /> : null}
               </div>
             );
           })}
@@ -266,12 +254,11 @@ export function SessionCheckInPage() {
               ) : null}
             </div>
 
-            <label className="flex items-start gap-2.5 cursor-pointer">
-              <Checkbox checked={rulesAccepted} onChange={(e) => setRulesAccepted(e.target.checked)} />
-              <span className="text-[13px] text-ink">
-                Tôi đã đọc và đồng ý tuân thủ quy chế phòng thi cũng như chính sách xử lý dữ liệu xác thực.
-              </span>
-            </label>
+            <Checkbox
+              checked={rulesAccepted}
+              onChange={(e) => setRulesAccepted(e.target.checked)}
+              label="Tôi đã đọc và đồng ý tuân thủ quy chế phòng thi cũng như chính sách xử lý dữ liệu xác thực."
+            />
 
             <div className="flex justify-end border-t border-line pt-4">
               <Button variant="primary" disabled={!rulesAccepted} onClick={() => setStep(2)}>
@@ -286,38 +273,50 @@ export function SessionCheckInPage() {
           <section className="border border-line bg-page p-5 space-y-4">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
               {/* Camera Viewport */}
-              <div className="md:col-span-6 space-y-3">
-                <div className="relative aspect-[4/3] w-full border border-line bg-subtle overflow-hidden flex items-center justify-center">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className={`h-full w-full object-cover ${cameraState === 'ready' ? 'block' : 'hidden'}`}
-                  />
+              {cameraDone ? null : (
+                <div className="md:col-span-6 space-y-3">
+                  {step === 3 && !awaitingReview ? (
+                    <p role="status" className="min-h-[28px] text-[18px] leading-7 font-semibold text-ink">
+                      {challenge ? (
+                        challenge.instruction
+                      ) : challengeLoading ? (
+                        <span className="text-[13px] font-normal text-muted">Đang tạo thử thách xác thực...</span>
+                      ) : null}
+                    </p>
+                  ) : null}
+
+                  <div className="relative aspect-[4/3] w-full border border-line bg-subtle overflow-hidden flex items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className={`h-full w-full object-cover ${cameraState === 'ready' ? 'block' : 'hidden'}`}
+                    />
+                    {cameraState !== 'ready' ? (
+                      <div className="flex flex-col items-center gap-2 text-[13px] text-muted px-4 text-center">
+                        <Camera className="h-6 w-6 text-muted" aria-hidden="true" />
+                        <span>{cameraState === 'starting' ? 'Đang khởi động camera...' : 'Camera chưa bật'}</span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {cameraError ? <InlineAlert tone="danger" message={cameraError} /> : null}
+
                   {cameraState !== 'ready' ? (
-                    <div className="flex flex-col items-center gap-2 text-[13px] text-muted px-4 text-center">
-                      <Camera className="h-6 w-6 text-muted" aria-hidden="true" />
-                      <span>{cameraState === 'starting' ? 'Đang khởi động camera...' : 'Camera chưa bật'}</span>
-                    </div>
+                    <Button variant="secondary" size="sm" onClick={() => void startCamera()} loading={cameraState === 'starting'}>
+                      <Camera className="h-4 w-4" aria-hidden="true" />
+                      <span>Kiểm tra camera</span>
+                    </Button>
                   ) : null}
                 </div>
-
-                {cameraError ? <InlineAlert tone="danger" message={cameraError} /> : null}
-
-                {cameraState !== 'ready' ? (
-                  <Button variant="secondary" size="sm" onClick={() => void startCamera()} loading={cameraState === 'starting'}>
-                    <Camera className="h-4 w-4" aria-hidden="true" />
-                    <span>Kiểm tra camera</span>
-                  </Button>
-                ) : null}
-              </div>
+              )}
 
               {/* Right Column: Step 2 Checklist OR Step 3 Verification */}
-              <div className="md:col-span-6 flex flex-col justify-between gap-4">
+              <div className={cn('flex flex-col justify-between gap-4', cameraDone ? 'md:col-span-12' : 'md:col-span-6')}>
                 {step === 2 ? (
                   <>
                     <div className="space-y-3">
-                      <h2 className="text-[15px] font-semibold text-ink">Kiểm tra thiết bị & Hồ sơ</h2>
+                      <h2 className="text-[16px] font-semibold text-ink">Kiểm tra thiết bị & Hồ sơ</h2>
                       <div className="border border-line divide-y divide-line text-[13px]">
                         <div className="flex items-center justify-between px-3 py-2.5">
                           <span>Kết nối mạng</span>
@@ -366,10 +365,22 @@ export function SessionCheckInPage() {
                       ) : null}
                     </div>
 
-                    <div className="flex items-center justify-between border-t border-line pt-4">
-                      <Button variant="secondary" onClick={() => setStep(1)}>
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 lg:flex-nowrap">
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          // The rules step shows no preview, so the camera must not keep running behind it.
+                          stopCamera();
+                          setStep(1);
+                        }}
+                      >
                         Quay lại
                       </Button>
+                      {missing.length > 0 ? (
+                        <span className="order-first w-full text-right text-[12px] leading-4 text-muted lg:order-none">
+                          Còn thiếu: {missing.join(', ')}
+                        </span>
+                      ) : null}
                       <Button variant="primary" disabled={!canProceedStep2} onClick={() => setStep(3)}>
                         Tiếp tục xác thực
                       </Button>
@@ -380,33 +391,35 @@ export function SessionCheckInPage() {
                   <>
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
-                        <h2 className="text-[15px] font-semibold text-ink">Xác thực khuôn mặt</h2>
+                        <h2 className="text-[16px] font-semibold text-ink">Xác thực khuôn mặt</h2>
                         <StatusTag
                           tone={
                             attempt.status === 'READY'
                               ? 'success'
                               : attempt.status === 'REQUIRES_REVIEW'
                                 ? 'warning'
-                                : 'info'
+                                : verifying
+                                  ? 'info'
+                                  : 'neutral'
                           }
                           label={
                             attempt.status === 'READY'
                               ? 'Đã xác thực'
                               : attempt.status === 'REQUIRES_REVIEW'
                                 ? 'Chờ giám thị'
-                                : 'Đang xác thực'
+                                : verifying
+                                  ? 'Đang xác thực'
+                                  : 'Chưa xác thực'
                           }
                         />
                       </div>
 
-                      {!faceRequired || attempt.status === 'READY' ? (
+                      {alreadyCleared ? (
                         <InlineAlert
                           tone="success"
                           message="Bạn đã hoàn tất check-in và đủ điều kiện vào phòng thi."
                         />
-                      ) : attempt.status === 'REQUIRES_REVIEW' ||
-                        verifyResult?.decision === 'MANUAL_REVIEW' ||
-                        verifyResult?.decision === 'SERVICE_UNAVAILABLE' ? (
+                      ) : awaitingReview ? (
                         <div className="space-y-3">
                           <InlineAlert
                             tone="warning"
@@ -417,22 +430,14 @@ export function SessionCheckInPage() {
                             }
                           />
                           <Button variant="secondary" size="sm" onClick={() => void refreshStatus()}>
-                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            <RefreshCw className="h-4 w-4" aria-hidden="true" />
                             <span>Kiểm tra trạng thái phê duyệt</span>
                           </Button>
                         </div>
                       ) : (
                         <div className="space-y-3">
-                          {challenge ? (
-                            <div className="border border-line bg-subtle px-3.5 py-3 text-[14px] font-medium text-ink">
-                              {challenge.instruction}
-                            </div>
-                          ) : challengeMutation.isPending ? (
-                            <div className="text-[13px] text-muted">Đang tạo thử thách xác thực...</div>
-                          ) : null}
-
-                          {challengeError ? <InlineAlert tone="danger" message={challengeError} /> : null}
-                          {verifyError ? <InlineAlert tone="warning" message={verifyError} /> : null}
+                          {challengeError ? <InlineAlert tone="danger" message={challengeError.message} /> : null}
+                          {verifyError ? <InlineAlert tone="warning" message={verifyError.message} /> : null}
 
                           {verifyResult &&
                           (verifyResult.decision === 'RETRY_REQUIRED' || verifyResult.decision === 'NOT_VERIFIED') ? (
@@ -450,8 +455,8 @@ export function SessionCheckInPage() {
                             {challenge ? (
                               <Button
                                 variant="primary"
-                                loading={verifyMutation.isPending}
-                                onClick={() => verifyMutation.mutate()}
+                                loading={verifying}
+                                onClick={verify}
                               >
                                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                                 <span>Bắt đầu xác thực</span>
@@ -459,8 +464,8 @@ export function SessionCheckInPage() {
                             ) : (
                               <Button
                                 variant="primary"
-                                loading={challengeMutation.isPending}
-                                onClick={() => challengeMutation.mutate(attempt.attemptId)}
+                                loading={challengeLoading}
+                                onClick={() => requestChallenge(attempt.attemptId)}
                               >
                                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                                 <span>Tải thử thách mới</span>
@@ -471,18 +476,18 @@ export function SessionCheckInPage() {
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between border-t border-line pt-4">
+                    <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
                       <Button variant="secondary" onClick={() => setStep(2)}>
                         Quay lại
                       </Button>
                       <Button
                         variant="primary"
-                        disabled={faceRequired && attempt.status !== 'READY'}
+                        disabled={startsInMs > 0 || (faceRequired && attempt.status !== 'READY')}
                         loading={startExamMutation.isPending}
                         onClick={() => startExamMutation.mutate()}
                       >
                         <Play className="h-4 w-4" aria-hidden="true" />
-                        <span>Bắt đầu làm bài</span>
+                        <span>{startsInMs > 0 ? `Mở lúc ${formatTime(attempt.sessionStartsAt)}` : 'Bắt đầu làm bài'}</span>
                       </Button>
                     </div>
                   </>

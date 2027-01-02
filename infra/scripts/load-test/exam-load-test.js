@@ -18,6 +18,7 @@ const submitDuration = new Trend('exam_submit_duration', true);
 const completedAttempts = new Counter('exam_completed_attempts');
 
 export const options = {
+  setupTimeout: '3m',
   scenarios: {
     concurrent_students: {
       executor: 'per-vu-iterations',
@@ -43,6 +44,7 @@ function jsonHeaders(token) {
 export function setup() {
   const suffix = `${Date.now().toString().slice(-6)}`;
   const pass = 'LoadTest@123';
+  const issuedPass = 'Issued@123';
 
   const adminRes = http.post(
     `${BASE_URL}/api/v1/auth/login`,
@@ -133,7 +135,7 @@ export function setup() {
         email: `${uname}@examguard.local`,
         fullName: `Thí sinh K6 #${i}`,
         studentOrStaffCode: `K6${suffix}${i}`,
-        password: pass,
+        password: issuedPass,
         roleCodes: ['STUDENT'],
       }),
       auth,
@@ -141,6 +143,17 @@ export function setup() {
     if (uRes.status === 201) {
       studentIds.push(uRes.json('id'));
       usernames.push(uname);
+      // A new account opens only after its owner has replaced the issued password.
+      const first = http.post(
+        `${BASE_URL}/api/v1/auth/login`,
+        JSON.stringify({ username: uname, password: issuedPass, deviceFingerprint: 'k6-setup' }),
+        { headers: jsonHeaders() },
+      );
+      http.post(
+        `${BASE_URL}/api/v1/auth/change-password`,
+        JSON.stringify({ currentPassword: issuedPass, newPassword: pass }),
+        { headers: jsonHeaders(first.json('accessToken')) },
+      );
     }
   }
 

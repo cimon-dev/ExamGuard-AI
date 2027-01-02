@@ -60,7 +60,7 @@ class Phase4QuestionExamIntegrationTest {
                                 "roleCodes", List.of(role)
                         ))))
                 .andExpect(status().isCreated());
-        return loginAs(username, "Teacher@123456").get("accessToken").asText();
+        return TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", username, "Teacher@123456");
     }
 
     private String createSubject(String adminToken, String suffix) throws Exception {

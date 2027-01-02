@@ -1,6 +1,7 @@
 import { Client } from '@stomp/stompjs';
 import type { IncidentSummaryItem, RecoveryActionItem } from '@/features/incidents/incidents.api';
 import { http } from '@/lib/http';
+import { refreshConnectToken } from '@/lib/stomp';
 
 export interface ControlCounters {
   totalStudents: number;
@@ -35,6 +36,7 @@ export interface ControlStudentRow {
   openIncidentCount: number;
   lastHeartbeatAt: string | null;
   deadlineAt: string | null;
+  reverifyRequestedAt: string | null;
 }
 
 export interface SessionControlDashboardResponse {
@@ -43,6 +45,10 @@ export interface SessionControlDashboardResponse {
   sessionTitle: string;
   sessionStatus: string;
   examVersionId: string;
+  /** The actor may decide the outcome of attempts; an assigned proctor may not. */
+  canManage: boolean;
+  canExtendTime: boolean;
+  canPauseResume: boolean;
   counters: ControlCounters;
   students: ControlStudentRow[];
   page: number;
@@ -105,6 +111,7 @@ export interface AttemptControlDetailResponse {
   extendedSeconds: number;
   accumulatedPauseSeconds: number;
   riskScore: number;
+  reverifyRequestedAt: string | null;
   answers: AnswerInspectionItem[];
   snapshots: SnapshotItem[];
   extensions: ExtensionItem[];
@@ -123,8 +130,11 @@ export interface StudentControlCommandMessage {
     | 'ATTEMPT_VOIDED'
     | 'ATTEMPT_RESHUFFLED'
     | 'FORCE_REVERIFY'
+    | 'REVERIFY_CLOSED'
+    | 'ANSWERS_RESTORED'
     | 'TEACHER_MESSAGE'
-    | 'ACCESS_LOCKED';
+    | 'ACCESS_LOCKED'
+    | 'ACCESS_UNLOCKED';
   attemptId: string;
   status: string;
   deadlineAt: string | null;
@@ -206,6 +216,9 @@ export const controlApi = {
   async requestReverification(attemptId: string, reason: string, incidentId?: string): Promise<void> {
     await http.post(`/attempts/${attemptId}/request-reverification`, { reason, incidentId });
   },
+  async confirmIdentity(attemptId: string, reason: string, incidentId?: string): Promise<void> {
+    await http.post(`/attempts/${attemptId}/confirm-identity`, { reason, incidentId });
+  },
   async sendMessage(attemptId: string, message: string, reason: string): Promise<void> {
     await http.post(`/attempts/${attemptId}/message`, { message, reason });
   },
@@ -229,6 +242,7 @@ export function createControlSessionStompClient(params: {
     connectHeaders: {
       Authorization: `Bearer ${params.accessToken}`,
     },
+    beforeConnect: refreshConnectToken,
     reconnectDelay: 4000,
     heartbeatIncoming: 15000,
     heartbeatOutgoing: 15000,
@@ -257,6 +271,7 @@ export function createAttemptControlStompClient(params: {
     connectHeaders: {
       Authorization: `Bearer ${params.accessToken}`,
     },
+    beforeConnect: refreshConnectToken,
     reconnectDelay: 3000,
     heartbeatIncoming: 15000,
     heartbeatOutgoing: 15000,

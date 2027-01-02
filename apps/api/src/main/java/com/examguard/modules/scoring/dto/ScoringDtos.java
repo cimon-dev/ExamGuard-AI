@@ -19,7 +19,7 @@ public final class ScoringDtos {
     public record RecalculateRequest(
             @NotNull UUID sourceQuestionId,
             @NotBlank String adjustmentType, // EXCLUDE_QUESTION | AWARD_ALL | MULTI_CORRECT
-            List<UUID> acceptedSourceOptionIds, // used when MULTI_CORRECT
+            List<@NotNull UUID> acceptedSourceOptionIds, // used when MULTI_CORRECT
             @NotBlank @Size(min = 5, max = 500) String reason
     ) {}
 

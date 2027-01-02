@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ISSUED_PASSWORD, setOwnPassword } from './accounts';
 
 const BASE_URL = process.env.E2E_BASE_URL ?? 'http://localhost';
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR;
@@ -43,10 +44,11 @@ test.describe('Phase 7 E2E — Browser & Continuous AI Proctoring, STOMP Realtim
         username: proctorUsername,
         email: `${proctorUsername}@examguard.local`,
         fullName: `Giám thị P7 ${suffix}`,
-        password: pass,
+        password: ISSUED_PASSWORD,
         roleCodes: ['PROCTOR'],
       },
     })).json()) as { id: string }).id;
+    await setOwnPassword(request, BASE_URL, proctorUsername, pass);
 
     const studentId = ((await (await request.post(`${BASE_URL}/api/v1/users`, {
       headers: auth,
@@ -55,10 +57,11 @@ test.describe('Phase 7 E2E — Browser & Continuous AI Proctoring, STOMP Realtim
         email: `${studentUsername}@examguard.local`,
         fullName: `Thí sinh P7 ${suffix}`,
         studentOrStaffCode: `SV7${suffix}`,
-        password: pass,
+        password: ISSUED_PASSWORD,
         roleCodes: ['STUDENT'],
       },
     })).json()) as { id: string }).id;
+    await setOwnPassword(request, BASE_URL, studentUsername, pass);
 
     const policyId = ((await (await request.post(`${BASE_URL}/api/v1/exam-policies`, {
       headers: auth,

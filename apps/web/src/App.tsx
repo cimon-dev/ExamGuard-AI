@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from '@/components/ui';
 import { AuditLogsPage } from '@/features/audit/AuditLogsPage';
 import { AccountPage } from '@/features/auth/AccountPage';
+import { FirstPasswordPage } from '@/features/auth/FirstPasswordPage';
 import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
@@ -63,6 +64,7 @@ function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/change-password" element={<FirstPasswordPage />} />
       <Route
         path="/account"
         element={

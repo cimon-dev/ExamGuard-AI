@@ -192,7 +192,7 @@ public class ProctoringService {
             }
             if ("DEVTOOLS_HEURISTIC".equals(eventType) || "RESTRICTED_SHORTCUT".equals(eventType)) {
                 meta.put("isHeuristic", true);
-                meta.put("disclaimer", "Tín hiệu phụ trợ từ trình duyệt (heuristic), cần giám thị xem xét.");
+                meta.put("disclaimer", "Tín hiệu phụ trợ từ trình duyệt, cần giám thị xem xét.");
             }
 
             ProctoringEventEntity ev = new ProctoringEventEntity();
@@ -255,7 +255,7 @@ public class ProctoringService {
         } catch (AiServiceUnavailableException ex) {
             int ms = elapsedMs(startNs);
             return Objects.requireNonNull(txTemplate.execute(s ->
-                    handleAiUnavailable(attempt, session, traceId, ms, ex)));
+                    persistUncheckedFrame(attempt, session, traceId, ms, ex)));
         }
 
         int latencyMs = aiResp.latencyMs() > 0 ? aiResp.latencyMs() : elapsedMs(startNs);
@@ -295,10 +295,17 @@ public class ProctoringService {
         final BigDecimal finalSim = similarityScore;
         final BigDecimal finalThreshold = thresholdUsed;
 
+        // Reloaded under lock: the student kept working during the AI call, so the first copy may be outdated.
         return Objects.requireNonNull(txTemplate.execute(status -> persistContinuousAiOutcome(
-                attempt, session, policy, actor, aiResp, usedModel,
+                lockMonitorable(attemptId), session, policy, actor, aiResp, usedModel,
                 finalMatched, finalSim, finalThreshold, latencyMs, traceId, req
         )));
+    }
+
+    private ExamAttemptEntity lockMonitorable(UUID attemptId) {
+        return attemptRepository.findByIdForUpdate(attemptId)
+                .filter(a -> MONITORABLE_ATTEMPT_STATES.contains(a.getStatus()))
+                .orElseThrow(() -> new AppException(ErrorCode.INVALID_STATE_TRANSITION, "Attempt is no longer active for proctoring"));
     }
 
     private AiFrameResponse persistContinuousAiOutcome(
@@ -472,7 +479,8 @@ public class ProctoringService {
         );
     }
 
-    private AiFrameResponse handleAiUnavailable(
+    /** Nothing can be said about the student: either the AI is down or their machine sent something unreadable. */
+    private AiFrameResponse persistUncheckedFrame(
             ExamAttemptEntity attempt,
             ExamSessionEntity session,
             String traceId,
@@ -480,21 +488,22 @@ public class ProctoringService {
             AiServiceUnavailableException ex
     ) {
         Instant now = Instant.now();
-        recordInferenceLog(traceId, "ANALYZE_FRAME", null, null, "SERVICE_UNAVAILABLE", ex.getHttpStatus(), latencyMs, ex.getErrorCode());
+        String status = ex.isUnreadableImage() ? "UNREADABLE_FRAME" : "SERVICE_UNAVAILABLE";
+        recordInferenceLog(traceId, "ANALYZE_FRAME", null, null, status, ex.getHttpStatus(), latencyMs, ex.getErrorCode());
 
         ProctoringEventEntity ev = new ProctoringEventEntity();
         ev.setId(UUID.randomUUID());
         ev.setAttemptId(attempt.getId());
         ev.setSessionId(session.getId());
         ev.setSource("SYSTEM");
-        ev.setEventType("AI_CONTINUOUS_UNAVAILABLE");
-        ev.setSeverity("INFO");
+        ev.setEventType(ex.isUnreadableImage() ? "CAMERA_CAPTURE_FAILED" : "AI_CONTINUOUS_UNAVAILABLE");
+        ev.setSeverity(ex.isUnreadableImage() ? "LOW" : "INFO");
         ev.setServerTimestamp(now);
         ev.setMetadataJson(writeJson(Map.of("errorCode", ex.getErrorCode())));
         eventRepository.save(ev);
 
         return new AiFrameResponse(
-                attempt.getId(), "SERVICE_UNAVAILABLE", 0, null, false, false, attempt.getRiskScore(), latencyMs, now);
+                attempt.getId(), status, 0, null, false, false, attempt.getRiskScore(), latencyMs, now);
     }
 
     // =========================================================================
@@ -715,7 +724,7 @@ public class ProctoringService {
                     attempt.getStudentId(),
                     "PROCTORING_" + alert.getAlertType(),
                     Set.of("HIGH", "CRITICAL").contains(alert.getSeverity()) ? alert.getSeverity() : "MEDIUM",
-                    "Chuyển sự cố từ cảnh báo giám sát: " + alert.getAlertType(),
+                    "Từ cảnh báo giám sát: " + parseMap(alert.getExplanationJson()).getOrDefault("summary", "xem chi tiết cảnh báo"),
                     req.note().trim(),
                     actor.userId()
             );
@@ -792,7 +801,7 @@ public class ProctoringService {
         if ("DEVTOOLS_HEURISTIC".equals(eventType)) {
             return upsertAlert(attempt, session, "DEVTOOLS_HEURISTIC", "MEDIUM",
                     new BigDecimal("8.00"), new BigDecimal("16.00"),
-                    "Tín hiệu phụ trợ (heuristic) nghi ngờ mở công cụ nhà phát triển trình duyệt.", true, null, now);
+                    "Có dấu hiệu mở công cụ nhà phát triển của trình duyệt, cần giám thị xem xét.", true, null, now);
         }
         if (Set.of("COPY", "CUT", "PASTE", "CONTEXT_MENU", "RESTRICTED_SHORTCUT").contains(eventType)) {
             long cnt = eventRepository.countByAttemptIdAndEventType(attempt.getId(), eventType);

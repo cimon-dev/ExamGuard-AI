@@ -89,7 +89,7 @@ class Phase8ControlIncidentsNotificationsIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String uid = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
-        return new UserAuth(uid, loginAs(username, "Pass@123456").token());
+        return new UserAuth(uid, TestAccounts.firstSignIn(mockMvc, objectMapper, "127.0.0.1", username, "Pass@123456"));
     }
 
     private String createQuestion(String token, String subjectId, String code, String stem) throws Exception {
@@ -145,6 +145,28 @@ class Phase8ControlIncidentsNotificationsIntegrationTest {
         String q2 = createQuestion(teacher.token(), subjectId, "Q8B-" + suffix, "Câu hỏi 2 Phase 8?");
         String q3 = createQuestion(teacher.token(), subjectId, "Q8C-" + suffix, "Câu hỏi 3 Phase 8?");
 
+        // The default policy requires a face check; this test is about teacher control, so opt out explicitly.
+        String policyId = objectMapper.readTree(mockMvc.perform(post("/api/v1/exam-policies")
+                        .header("Authorization", "Bearer " + teacher.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.ofEntries(
+                                Map.entry("name", "Policy P8 " + suffix),
+                                Map.entry("allowBackNavigation", true),
+                                Map.entry("allowReviewBeforeSubmit", true),
+                                Map.entry("requireFaceVerification", false),
+                                Map.entry("requireLiveness", false),
+                                Map.entry("enableContinuousAi", false),
+                                Map.entry("aiCheckIntervalSeconds", 45),
+                                Map.entry("enableBrowserMonitoring", true),
+                                Map.entry("requireFullscreen", false),
+                                Map.entry("allowReconnectResume", true),
+                                Map.entry("maxReconnectGraceSeconds", 300),
+                                Map.entry("autoSubmitOnTimeout", true),
+                                Map.entry("resultReleaseMode", "MANUAL_PUBLISH"),
+                                Map.entry("captureEvidenceOnAlert", false)
+                        ))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("id").asText();
+
         // Exam 1 (published version 1)
         String exam1Id = objectMapper.readTree(mockMvc.perform(post("/api/v1/exams")
                         .header("Authorization", "Bearer " + teacher.token())
@@ -158,6 +180,7 @@ class Phase8ControlIncidentsNotificationsIntegrationTest {
                                 "shuffleQuestions", false,
                                 "shuffleOptions", false,
                                 "variantCount", 1,
+                                "policyId", policyId,
                                 "questionItems", List.of(
                                         Map.of("questionId", q1, "points", 4.0),
                                         Map.of("questionId", q2, "points", 3.0),
@@ -186,6 +209,7 @@ class Phase8ControlIncidentsNotificationsIntegrationTest {
                                 "shuffleQuestions", true,
                                 "shuffleOptions", true,
                                 "variantCount", 1,
+                                "policyId", policyId,
                                 "questionItems", List.of(
                                         Map.of("questionId", q1, "points", 4.0),
                                         Map.of("questionId", q2, "points", 3.0),

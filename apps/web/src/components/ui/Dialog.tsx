@@ -1,6 +1,7 @@
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { useOverlay } from './useOverlay';
 
 export interface DialogProps {
   open: boolean;
@@ -12,14 +13,7 @@ export interface DialogProps {
 }
 
 export function Dialog({ open, onClose, title, children, footer, maxWidthClass = 'max-w-[480px]' }: DialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  const panelRef = useOverlay<HTMLDivElement>(open, onClose);
 
   if (!open) return null;
 
@@ -32,10 +26,12 @@ export function Dialog({ open, onClose, title, children, footer, maxWidthClass =
       }}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={cn('w-full bg-page border border-line-strong flex flex-col max-h-[90vh]', maxWidthClass)}
+        className={cn('ui-dialog outline-none w-full bg-page border border-line-strong flex flex-col max-h-[90vh]', maxWidthClass)}
       >
         <div className="h-[48px] px-4 border-b border-line flex items-center justify-between shrink-0">
           <h2 className="text-[15px] font-semibold text-ink truncate">{title}</h2>
@@ -43,14 +39,14 @@ export function Dialog({ open, onClose, title, children, footer, maxWidthClass =
             type="button"
             onClick={onClose}
             aria-label="Đóng hộp thoại"
-            className="h-8 w-8 inline-flex items-center justify-center text-muted hover:text-ink hover:bg-subtle cursor-pointer"
+            className="h-8 w-8 inline-flex items-center justify-center text-muted hover:text-ink hover:bg-hover cursor-pointer transition-colors"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <div className="p-4 overflow-y-auto flex-1">{children}</div>
+        <div className="p-4 overflow-y-auto overscroll-contain flex-1">{children}</div>
         {footer && (
-          <div className="px-4 py-3 border-t border-line bg-subtle flex items-center justify-end gap-2 shrink-0">
+          <div className="px-4 py-3 border-t border-line bg-page flex items-center justify-end gap-2 shrink-0">
             {footer}
           </div>
         )}

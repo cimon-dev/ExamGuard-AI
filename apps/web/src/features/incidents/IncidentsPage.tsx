@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowUpRight, Plus, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -17,10 +17,20 @@ import {
   StatusTag,
   Textarea,
   useToast,
+  type StatusTone,
 } from '@/components/ui';
 import { useAuthStore } from '@/features/auth/auth.store';
 import { sessionsApi } from '@/features/sessions/sessions.api';
 import { extractUserError } from '@/lib/error-messages';
+import { formatDateTime } from '@/lib/format';
+import {
+  INCIDENT_STATUS_LABELS,
+  INCIDENT_TYPE_LABELS,
+  INTERVENTION_LABELS,
+  incidentEventLabel,
+  incidentTypeLabel,
+  labelOf,
+} from '@/lib/labels';
 import {
   incidentsApi,
   type IncidentSeverity,
@@ -28,48 +38,40 @@ import {
   type IncidentSummaryItem,
 } from './incidents.api';
 
-const STATUS_META: Record<IncidentStatus, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
-  OPEN: { label: 'Mới mở', tone: 'danger' },
-  ACKNOWLEDGED: { label: 'Đã tiếp nhận', tone: 'info' },
-  IN_PROGRESS: { label: 'Đang xử lý', tone: 'warning' },
-  WAITING_STUDENT: { label: 'Chờ thí sinh', tone: 'warning' },
-  WAITING_PROCTOR: { label: 'Chờ giám thị', tone: 'warning' },
-  WAITING_TECH: { label: 'Chờ kỹ thuật', tone: 'warning' },
-  RESOLVED: { label: 'Đã khắc phục', tone: 'success' },
-  CLOSED: { label: 'Đã đóng', tone: 'neutral' },
-  REOPENED: { label: 'Mở lại', tone: 'danger' },
+const STATUS_TONES: Record<IncidentStatus, StatusTone> = {
+  OPEN: 'warning',
+  ACKNOWLEDGED: 'info',
+  IN_PROGRESS: 'warning',
+  WAITING_STUDENT: 'warning',
+  WAITING_TEACHER: 'warning',
+  WAITING_SYSTEM: 'warning',
+  RESOLVED: 'success',
+  CLOSED: 'neutral',
+  REOPENED: 'warning',
 };
 
-const SEVERITY_META: Record<IncidentSeverity, { label: string; tone: 'neutral' | 'info' | 'warning' | 'danger' }> = {
+const SEVERITY_META: Record<IncidentSeverity, { label: string; tone: StatusTone }> = {
   LOW: { label: 'Thấp', tone: 'neutral' },
   MEDIUM: { label: 'Trung bình', tone: 'warning' },
   HIGH: { label: 'Cao', tone: 'danger' },
   CRITICAL: { label: 'Khẩn cấp', tone: 'danger' },
 };
 
+/** Khớp bảng INCIDENT_TRANSITIONS trong IncidentService; server từ chối mọi bước chuyển khác. */
 const NEXT_TRANSITIONS: Record<IncidentStatus, IncidentStatus[]> = {
-  OPEN: ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED'],
-  ACKNOWLEDGED: ['IN_PROGRESS', 'WAITING_STUDENT', 'WAITING_PROCTOR', 'WAITING_TECH', 'RESOLVED'],
-  IN_PROGRESS: ['WAITING_STUDENT', 'WAITING_PROCTOR', 'WAITING_TECH', 'RESOLVED'],
+  OPEN: ['ACKNOWLEDGED', 'IN_PROGRESS', 'WAITING_STUDENT', 'WAITING_TEACHER', 'WAITING_SYSTEM', 'RESOLVED'],
+  ACKNOWLEDGED: ['IN_PROGRESS', 'WAITING_STUDENT', 'WAITING_TEACHER', 'WAITING_SYSTEM', 'RESOLVED'],
+  IN_PROGRESS: ['WAITING_STUDENT', 'WAITING_TEACHER', 'WAITING_SYSTEM', 'RESOLVED'],
   WAITING_STUDENT: ['IN_PROGRESS', 'RESOLVED'],
-  WAITING_PROCTOR: ['IN_PROGRESS', 'RESOLVED'],
-  WAITING_TECH: ['IN_PROGRESS', 'RESOLVED'],
-  RESOLVED: ['CLOSED', 'REOPENED'],
+  WAITING_TEACHER: ['IN_PROGRESS', 'RESOLVED'],
+  WAITING_SYSTEM: ['IN_PROGRESS', 'RESOLVED'],
+  RESOLVED: ['CLOSED', 'IN_PROGRESS'],
   CLOSED: ['REOPENED'],
-  REOPENED: ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED'],
+  REOPENED: ['IN_PROGRESS', 'WAITING_STUDENT', 'WAITING_TEACHER', 'WAITING_SYSTEM', 'RESOLVED'],
 };
 
-const INCIDENT_TYPE_LABELS: Record<string, string> = {
-  NETWORK_DISCONNECT: 'Mất kết nối mạng',
-  DUPLICATE_DEVICE_SESSION: 'Trùng thiết bị đăng nhập',
-  ANSWER_SYNC_CONFLICT: 'Xung đột đồng bộ đáp án',
-  AI_SERVICE_UNAVAILABLE: 'Gián đoạn dịch vụ AI',
-  FACE_REPEATED_MISMATCH: 'Xác thực khuôn mặt không khớp',
-  PROCTORING_ESCALATION: 'Chuyển từ cảnh báo giám sát',
-  DEVICE_ISSUE: 'Sự cố thiết bị / camera',
-  EXAM_ISSUE: 'Sự cố đề thi',
-  OTHER: 'Sự cố khác',
-};
+/** Ghi chú khôi phục của phiên bản trước chỉ chứa mã kỹ thuật; nhãn sự kiện đã nói đủ. */
+const OLD_RECOVERY_NOTE = 'Thực thi khôi phục ';
 
 export function IncidentsPage() {
   const navigate = useNavigate();
@@ -109,6 +111,7 @@ export function IncidentsPage() {
         page,
         size: pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const detailQuery = useQuery({
@@ -181,9 +184,7 @@ export function IncidentsPage() {
       {
         accessorKey: 'sessionCode',
         header: 'Ca thi',
-        cell: ({ row }) => (
-          <span className="font-mono text-[12px] text-ink">{row.original.sessionCode ?? '—'}</span>
-        ),
+        cell: ({ row }) => <span className="whitespace-nowrap">{row.original.sessionCode ?? '—'}</span>,
       },
       {
         accessorKey: 'summary',
@@ -197,12 +198,12 @@ export function IncidentsPage() {
                 setTargetStatus('');
                 setTransitionNote('');
               }}
-              className="text-left text-[13px] font-medium text-primary hover:underline cursor-pointer"
+              className="text-left font-medium text-primary hover:underline cursor-pointer"
             >
               {row.original.summary}
             </button>
-            <div className="text-[11px] text-muted">
-              {INCIDENT_TYPE_LABELS[row.original.incidentType] ?? row.original.incidentType}
+            <div className="text-[12px] leading-4 text-muted">
+              {incidentTypeLabel(row.original.incidentType)}
               {row.original.studentName ? ` · ${row.original.studentName}` : ''}
             </div>
           </div>
@@ -219,25 +220,23 @@ export function IncidentsPage() {
       {
         accessorKey: 'status',
         header: 'Trạng thái',
-        cell: ({ row }) => {
-          const m = STATUS_META[row.original.status];
-          return <StatusTag tone={m.tone} label={m.label} />;
-        },
+        cell: ({ row }) => (
+          <StatusTag
+            tone={STATUS_TONES[row.original.status]}
+            label={labelOf(INCIDENT_STATUS_LABELS, row.original.status)}
+          />
+        ),
       },
       {
         accessorKey: 'currentAssigneeName',
         header: 'Người phụ trách',
-        cell: ({ row }) => (
-          <span className="text-[13px] text-ink">{row.original.currentAssigneeName ?? 'Chưa phân công'}</span>
-        ),
+        cell: ({ row }) => <span>{row.original.currentAssigneeName ?? 'Chưa phân công'}</span>,
       },
       {
         accessorKey: 'openedAt',
         header: 'Thời điểm mở',
         cell: ({ row }) => (
-          <span className="text-[12px] text-muted tabular-nums">
-            {new Date(row.original.openedAt).toLocaleString('vi-VN')}
-          </span>
+          <span className="whitespace-nowrap text-muted">{formatDateTime(row.original.openedAt)}</span>
         ),
       },
       {
@@ -246,7 +245,7 @@ export function IncidentsPage() {
         cell: ({ row }) => (
           <Button
             variant="ghost"
-            size="sm"
+            size="row"
             onClick={() => {
               setSelectedId(row.original.id);
               setTargetStatus('');
@@ -268,9 +267,9 @@ export function IncidentsPage() {
     <RoleShell
       pageTitle="Quản lý sự cố"
       pageActions={
-        <div className="flex items-center gap-2">
+        <>
           <Button variant="secondary" size="sm" onClick={() => void listQuery.refetch()}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Làm mới</span>
           </Button>
           <Button
@@ -284,13 +283,20 @@ export function IncidentsPage() {
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Tạo sự cố</span>
           </Button>
-        </div>
+        </>
       }
     >
-      <div className="space-y-4">
-        {/* Block 1: Flat Filter Bar */}
-        <div className="flex flex-wrap items-center gap-3 border-b border-line pb-3">
-          <div className="w-48">
+      <DataTable
+        columns={columns}
+        data={listQuery.data?.items ?? []}
+        loading={listQuery.isLoading}
+        fetching={listQuery.isPlaceholderData}
+        refreshing={listQuery.isFetching}
+        errorMessage={listQuery.isError ? extractUserError(listQuery.error).message : null}
+        onRetry={() => void listQuery.refetch()}
+        emptyMessage="Chưa có sự cố nào phù hợp bộ lọc"
+        filterSlot={
+          <>
             <Select
               aria-label="Lọc trạng thái sự cố"
               value={statusFilter}
@@ -298,16 +304,15 @@ export function IncidentsPage() {
                 setStatusFilter(e.target.value);
                 setPage(0);
               }}
+              className="w-full sm:w-[176px] text-[13px]"
             >
               <option value="">Tất cả trạng thái</option>
-              {(Object.keys(STATUS_META) as IncidentStatus[]).map((st) => (
-                <option key={st} value={st}>
-                  {STATUS_META[st].label}
+              {Object.entries(INCIDENT_STATUS_LABELS).map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
                 </option>
               ))}
             </Select>
-          </div>
-          <div className="w-44">
             <Select
               aria-label="Lọc mức độ sự cố"
               value={severityFilter}
@@ -315,6 +320,7 @@ export function IncidentsPage() {
                 setSeverityFilter(e.target.value);
                 setPage(0);
               }}
+              className="w-full sm:w-[176px] text-[13px]"
             >
               <option value="">Tất cả mức độ</option>
               {(Object.keys(SEVERITY_META) as IncidentSeverity[]).map((sev) => (
@@ -323,34 +329,16 @@ export function IncidentsPage() {
                 </option>
               ))}
             </Select>
-          </div>
-          <span className="ml-auto text-[12px] text-muted tabular-nums">
-            Tổng: {listQuery.data?.totalItems ?? 0} sự cố
-          </span>
-        </div>
-
-        {/* Block 2: Incidents Table */}
-        {listQuery.isError ? (
-          <ErrorState
-            message={extractUserError(listQuery.error).message}
-            onRetry={() => void listQuery.refetch()}
-          />
-        ) : (
-          <DataTable
-            columns={columns}
-            data={listQuery.data?.items ?? []}
-            loading={listQuery.isLoading}
-            emptyMessage="Chưa có sự cố nào phù hợp bộ lọc"
-            pagination={{
-              page,
-              size: pageSize,
-              totalItems: listQuery.data?.totalItems ?? 0,
-              totalPages: listQuery.data?.totalPages ?? 1,
-              onPageChange: setPage,
-            }}
-          />
-        )}
-      </div>
+          </>
+        }
+        pagination={{
+          page,
+          size: pageSize,
+          totalItems: listQuery.data?.totalItems ?? 0,
+          totalPages: listQuery.data?.totalPages ?? 0,
+          onPageChange: setPage,
+        }}
+      />
 
       {/* Incident Detail Drawer */}
       <Drawer
@@ -360,9 +348,10 @@ export function IncidentsPage() {
         widthClass="max-w-[680px]"
       >
         {detailQuery.isLoading ? (
-          <LoadingState message="Đang tải chi tiết sự cố..." />
+          <LoadingState bare message="Đang tải chi tiết sự cố..." />
         ) : detailQuery.isError || !detail ? (
           <ErrorState
+            bare
             message={extractUserError(detailQuery.error).message}
             onRetry={() => void detailQuery.refetch()}
           />
@@ -372,15 +361,15 @@ export function IncidentsPage() {
             <div className="border-b border-line pb-4 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusTag
-                  tone={STATUS_META[detail.summary.status].tone}
-                  label={STATUS_META[detail.summary.status].label}
+                  tone={STATUS_TONES[detail.summary.status]}
+                  label={labelOf(INCIDENT_STATUS_LABELS, detail.summary.status)}
                 />
                 <StatusTag
                   tone={SEVERITY_META[detail.summary.severity].tone}
                   label={SEVERITY_META[detail.summary.severity].label}
                 />
                 <span className="text-[12px] text-muted">
-                  {INCIDENT_TYPE_LABELS[detail.summary.incidentType] ?? detail.summary.incidentType}
+                  {incidentTypeLabel(detail.summary.incidentType)}
                 </span>
               </div>
               <h3 className="text-[15px] font-semibold text-ink">{detail.summary.summary}</h3>
@@ -412,7 +401,7 @@ export function IncidentsPage() {
                     }}
                   >
                     <span>Mở Điều hành ca</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                   </Button>
                 </div>
               </div>
@@ -432,7 +421,7 @@ export function IncidentsPage() {
                       <option value="">Chọn trạng thái...</option>
                       {availableNextStates.map((st) => (
                         <option key={st} value={st}>
-                          {STATUS_META[st].label}
+                          {labelOf(INCIDENT_STATUS_LABELS, st)}
                         </option>
                       ))}
                     </Select>
@@ -470,12 +459,10 @@ export function IncidentsPage() {
                   {detail.recoveryActions.map((ra) => (
                     <div key={ra.id} className="px-3 py-2 text-[12px] flex items-center justify-between gap-2">
                       <div>
-                        <span className="font-medium text-ink">{ra.recoveryType}</span>
+                        <span className="font-medium text-ink">{labelOf(INTERVENTION_LABELS, ra.recoveryType)}</span>
                         <span className="text-muted"> · {ra.actorName}</span>
                       </div>
-                      <span className="text-muted tabular-nums">
-                        {new Date(ra.createdAt).toLocaleString('vi-VN')}
-                      </span>
+                      <span className="text-muted tabular-nums">{formatDateTime(ra.createdAt)}</span>
                     </div>
                   ))}
                 </div>
@@ -494,7 +481,6 @@ export function IncidentsPage() {
                 />
                 <Button
                   variant="secondary"
-                  size="sm"
                   disabled={newNote.trim().length < 3}
                   loading={addNoteMutation.isPending}
                   onClick={() => addNoteMutation.mutate()}
@@ -507,11 +493,12 @@ export function IncidentsPage() {
                   <div key={ev.id} className="px-3 py-2.5 text-[12px] space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-ink">{ev.actorName}</span>
-                      <span className="text-muted tabular-nums">
-                        {new Date(ev.createdAt).toLocaleString('vi-VN')}
-                      </span>
+                      <span className="text-muted tabular-nums">{formatDateTime(ev.createdAt)}</span>
                     </div>
-                    <div className="text-ink">{ev.note ?? ev.eventType}</div>
+                    <div className="text-ink">{incidentEventLabel(ev.eventType)}</div>
+                    {ev.note && !ev.note.startsWith(OLD_RECOVERY_NOTE) ? (
+                      <div className="break-words text-muted">{ev.note}</div>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -521,7 +508,27 @@ export function IncidentsPage() {
       </Drawer>
 
       {/* Create Incident Drawer */}
-      <Drawer open={createOpen} onClose={() => setCreateOpen(false)} title="Tạo sự cố mới" widthClass="max-w-[520px]">
+      <Drawer
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Tạo sự cố mới"
+        widthClass="max-w-[520px]"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
+              Hủy
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!createSessionId || createSummary.trim().length < 5}
+              loading={createMutation.isPending}
+              onClick={() => createMutation.mutate()}
+            >
+              Tạo sự cố
+            </Button>
+          </>
+        }
+      >
         <div className="space-y-4">
           {createError ? <InlineAlert tone="danger" message={createError} /> : null}
           <FormField label="Ca thi" htmlFor="inc-session" required>
@@ -579,19 +586,6 @@ export function IncidentsPage() {
               placeholder="Ghi nhận thời điểm, vị trí hoặc lỗi hiển thị..."
             />
           </FormField>
-          <div className="flex justify-end gap-2 border-t border-line pt-4">
-            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
-              Hủy
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!createSessionId || createSummary.trim().length < 5}
-              loading={createMutation.isPending}
-              onClick={() => createMutation.mutate()}
-            >
-              Tạo sự cố
-            </Button>
-          </div>
         </div>
       </Drawer>
     </RoleShell>

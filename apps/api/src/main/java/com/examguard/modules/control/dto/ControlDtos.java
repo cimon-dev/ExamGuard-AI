@@ -97,7 +97,8 @@ public final class ControlDtos {
             int openAlertCount,
             int openIncidentCount,
             Instant lastHeartbeatAt,
-            Instant deadlineAt
+            Instant deadlineAt,
+            Instant reverifyRequestedAt // null = nothing pending
     ) {}
 
     public record SessionControlDashboardResponse(
@@ -106,6 +107,9 @@ public final class ControlDtos {
             String sessionTitle,
             String sessionStatus,
             UUID examVersionId,
+            boolean canManage, // co-teacher or creator: may decide the outcome of attempts
+            boolean canExtendTime,
+            boolean canPauseResume,
             ControlCounters counters,
             List<ControlStudentRow> students,
             int page,
@@ -168,6 +172,7 @@ public final class ControlDtos {
             int extendedSeconds,
             int accumulatedPauseSeconds,
             BigDecimal riskScore,
+            Instant reverifyRequestedAt, // null = nothing pending
             List<AnswerInspectionItem> answers,
             List<SnapshotView> snapshots,
             List<ExtensionView> extensions,
@@ -177,7 +182,7 @@ public final class ControlDtos {
     ) {}
 
     public record StudentControlCommandMessage(
-            String command, // TIMER_UPDATED | ATTEMPT_PAUSED | ATTEMPT_RESUMED | FORCE_SUBMITTED | ATTEMPT_RESET | ATTEMPT_VOIDED | ATTEMPT_RESHUFFLED | FORCE_REVERIFY | TEACHER_MESSAGE | ACCESS_LOCKED
+            String command, // TIMER_UPDATED | ATTEMPT_PAUSED | ATTEMPT_RESUMED | FORCE_SUBMITTED | ATTEMPT_RESET | ATTEMPT_VOIDED | ATTEMPT_RESHUFFLED | FORCE_REVERIFY | REVERIFY_CLOSED | ANSWERS_RESTORED | TEACHER_MESSAGE | ACCESS_LOCKED
             UUID attemptId,
             String status,
             Instant deadlineAt,
